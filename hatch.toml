@@ -7,12 +7,16 @@ path = "src/mountainash_rules/__version__.py"
 [build.targets.wheel]
 packages = ["src/mountainash_rules"]
 
+[build.targets.sdist]
+include = ["/src", "/tests", "/docs", "/pyproject.toml", "/hatch.toml", "/requirements-hatch.txt", "/pytest.ini", "/README.md", "/CONTRIBUTING.md", "/RELEASE.md", "/LICENSE", "/NOTICE"]
 
 #================
 # Env: build_github
 #================
 [envs.build_github]
+python = "3.12"
 installer = "uv"
+# Hatch installs the project before syncing environment dependencies.
 dependencies = [
     "cyclonedx-bom==4.5.0",
 
@@ -36,19 +40,17 @@ export-requirements = "hatch dep show requirements > ./requirements.txt"
 # Env: default
 #================
 [envs.default]
+python = "3.12"
 installer = "uv"
 path = ".venv"
+# Hatch installs the project before syncing environment dependencies.
 dependencies = [
-    # "ipykernel",
-    # "pip",
-
-    # "mountainash_constants @      {root:uri}/../mountainash-constants",
-    # "mountainash_data @           {root:uri}/../mountainash-data",
-    # "mountainash_settings @       {root:uri}/../mountainash-settings",
-
-    # "mountainash_utils_dataclasses @  {root:uri}/../mountainash-utils-dataclasses",
-    # "mountainash_utils_os @           {root:uri}/../mountainash-utils-os",
-    # "mountainash_utils_ssh @          {root:uri}/../mountainash-utils-ssh",
+    "mountainash_data @         {root:uri}/../mountainash-data",
+    "mountainash @              {root:uri}/../mountainash",
+    "mountainash_settings @     {root:uri}/../mountainash-settings",
+    "mountainash_files @        {root:uri}/../mountainash-files",
+    "mountainash_transport @    {root:uri}/../mountainash-transport",
+    "mountainash_auth_client @  {root:uri}/../mountainash-auth-client",
 ]
 
 #================
@@ -285,3 +287,19 @@ installer = "uv"
 dependencies = ["mypy==1.10.1"]
 [envs.mypy.scripts]
 check = "mypy --install-types --non-interactive {args:src/mountainash_rules}"
+
+[envs.default.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/.."
+
+[envs.test.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/.."
+
+[envs.test_github.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/temp"
+
+[envs.build_github.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/temp"

@@ -185,9 +185,9 @@ Core (PyPI, `>=0.1.0,<0.2`): `mountainash[ibis]` (expressions/relations — the 
 
 ## Branch Strategy & Releases
 
-- `main`: production (only `release/*` and `hotfix/*` merge in); `develop`: development/RC; `feature/* | bugfix/* | hotfix/*` branch from develop.
-- CalVer: `YYYY.MM.MICRO` (RC = `.0`, production = `.1`, patches increment).
-- CI: pytest + coverage, ruff, radon on PRs; `build-and-release-package.yml` builds wheels + SBOMs.
+- `main`: production (only `release/*` and `hotfix/*` merge in); `develop`: development; `feature/* | bugfix/* | hotfix/* | chore/*` branch from develop.
+- Versions: PEP 440 `MAJOR.MINOR.PATCH` in `src/mountainash_rules/__version__.py`, set by the owner in the `release/*` PR. Publishing is a `v<__version__>` tag on `main`, pushed by `mountainash-central/05.devops/releases/shared/release.sh mountainash-rules`; see `RELEASE.md`.
+- CI: pytest + coverage, ruff, radon on PRs; `build-and-release-package.yml` rehearses on PRs and manual runs (no upload) and publishes only on a `v*` tag through the protected `pypi` environment. Sibling sources for Hatch come from `requirements-hatch.txt` (`../` locally, `temp/` in CI).
 
 ## Code Style
 
