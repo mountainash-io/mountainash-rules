@@ -18,7 +18,8 @@ python = "3.12"
 installer = "uv"
 # Hatch installs the project before syncing environment dependencies.
 dependencies = [
-    "cyclonedx-bom==4.5.0",
+    # 4.x caps packaging<25; mountainash 0.1.0 requires packaging>=26.3.
+    "cyclonedx-bom==9.0.2",
 
     "mountainash_data @             {root:uri}/temp/mountainash-data",
     "mountainash @                  {root:uri}/temp/mountainash",
@@ -257,6 +258,7 @@ test-ci = [
 #================
 [envs.ruff]
 installer = "uv"
+detached = true
 # E721 permits exact-type identity checks from Ruff 0.5.0.
 dependencies = ["ruff==0.5.0"]
 [envs.ruff.scripts]
@@ -269,6 +271,7 @@ fix = "ruff check ./src --fix"
 # Radon Complexity Checks
 [envs.radon]
 installer = "uv"
+detached = true
 dependencies = ["radon==6.0.1"]
 [envs.radon.scripts]
 radon-cc = "radon cc ./src -nd"
