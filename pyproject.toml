@@ -1,11 +1,11 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
 name = "mountainash_rules"
 dynamic = ["version"]
-description = 'Mountain Ash - Utils - Rules'
+description = "Mountain Ash - Rules — Metadata-driven rules evaluation and decision tables"
 readme = "README.md"
 requires-python = ">=3.12"
 license = "Apache-2.0"

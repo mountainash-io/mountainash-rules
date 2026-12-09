@@ -1,168 +1,58 @@
-# Release Procedure
+# Candidate verification and publishing
 
-This document outlines the process for creating a new release of this package.
+[README](README.md) · [Contributing](CONTRIBUTING.md)
 
-## Versioning System
+`build-and-release-package.yml` deliberately separates the branch-aware,
+sibling-wheel **development rehearsal** from public-PyPI readiness. The rehearsal
+builds settings, auth-client, data, transport, files and mountainash sibling wheels
+from checked-out sources, then verifies rules' wheel and an sdist-derived wheel in
+fresh external environments. Its evidence records artifact hashes, sibling revisions
+and hashes, install reports, module origins, and full/direct SBOMs.
 
-We use Calendar Versioning (CalVer) with the format `YY.MM.MICRO`:
-- `YY`: Last two digits of the year
-- `MM`: Month (with leading zero if needed)
-- `MICRO`: Incremental number for releases within the same month (starting at 0)
+The opt-in `verify-public` job downloads the exact rehearsal wheel/sdist and
+evidence artifact IDs, rechecks the `release.json` filenames and hashes, builds a
+fresh wheel from the sdist, and verifies both wheels in temporary environments. It
+uses public PyPI only for dependencies and build tools, source-checks static and
+backend-reported dynamic build requirements, retains their actual install reports,
+never consults the sibling wheelhouse, and rejects missing or non-public
+install-report sources. The rebuilt wheel is verification evidence only; it is
+never published.
 
-Examples:
-- First release in April 2025: `25.04.0`
-- Second release in April 2025: `25.04.1`
-- First release in May 2025: `25.05.0`
+Public verification requires compatible PyPI wheels for dependencies and build
+tools. Source-only dependencies cannot pass and are not built implicitly; the
+candidate's own sdist is still rebuilt through the controlled path.
 
-## Release Process Overview
+For a no-publication public-only rehearsal on any allowed branch:
 
-Our release process is **pull request driven**. Different types of releases are created based on the source and target branches:
+```sh
+gh workflow run build-and-release-package.yml --repo mountainash-io/mountainash-rules \
+  --ref develop -f verify_public=true -f fallback_branch=develop
+```
 
-| Source Branch | Target Branch | Release Type | Version Suffix | Example |
-|---------------|---------------|--------------|----------------|---------|
-| `release/*` or `hotfix/*` | `main` | Production | none | `25.04.0` |
-| any branch | `develop` | Release Candidate | `rcN` | `25.04.0rc1` |
-| `feature/*` or `bugfix/*` | any branch | Beta | `beta.feature-name.N` | `25.04.0beta.auth-fix.1` |
+Open PRs and manual runs are rehearsal-only and never upload. Merging a PR performs
+no release action. Versions are the PEP 440 string in
+`src/mountainash_rules/__version__.py` (e.g. `0.1.0`), set by the owner in the
+`release/*` PR; CalVer is retired.
 
-## Multi-Repository Coordination
+To publish, tag a commit that is on `main` with `v` plus exactly that version, then
+approve the protected `pypi` deployment:
 
-### Best Practices for Dependency Management
+```sh
+../mountainash-central/05.devops/releases/shared/release.sh mountainash-rules   # checks, tags v<__version__> on main, follows the run, confirms PyPI
+```
 
-For reliable builds across multiple repositories, follow these coordination practices:
+The tag push runs the workflow. `build-and-verify` first requires the tag to equal
+`v<__version__>`, the version to be canonical PEP 440, and the tagged commit to be an
+ancestor of `origin/main`. `preflight-pypi-environment` requires reviewers on `pypi`
+and exactly one deployment policy, the tag pattern `v*` (no branch policies).
+`verify-public` must pass, and the `publish` job (the only one with `id-token: write`)
+then waits for environment approval. It uploads the exact verified wheel/sdist with
+unchanged OIDC and hash confirmation; no rebuild, asset replacement, or
+`skip-existing` fallback is used. Post-publication installation accepts only
+`distribution==version` from public PyPI and rejects every local/non-public
+dependency source. Manual runs expose `verify_public` (false by default) and
+`fallback_branch` (`develop` or `main`); tag pushes use `main` as the fallback.
 
-1. **Create consistent branch names across repositories**:
-   - When starting a release, create branches with the same name (e.g., `release/25.04.0`) across all related repositories.
-   - This ensures the CI system can find matching branches in dependency repositories.
-
-2. **Branch creation order**:
-   - Start with the deepest dependencies in your dependency tree and work toward the dependent packages.
-   - This allows each repository to find the correct dependencies as you create branches.
-
-3. **Version compatibility**:
-   - Ensure versions are compatible across your ecosystem before merging PRs.
-   - Test integration points between repositories when updating versions.
-
-4. **Dependency resolution logic**:
-   - Our CI uses the following branch selection logic for dependencies:
-     1. First tries to use a branch with the same name as your current branch
-     2. Falls back to `develop` if a matching branch doesn't exist
-     3. Only uses `main` as a last resort
-
-### Handling Dependency Conflicts
-
-If you encounter dependency conflicts during CI builds:
-
-1. Check which dependencies are being pulled from `main` instead of matching branches or `develop`
-2. Create matching branches in those dependency repositories
-3. Update versions in those branches to be compatible with your release
-4. Re-run the CI build
-
-## Creating a Production Release
-
-1. **Create a Release Branch**
-   - Create a branch named `release/YY.MM.MICRO` from the `develop` branch
-   - Example: `release/25.04.0`
-   - **Important**: Create matching release branches in all dependency repositories first
-
-2. **Update Version**
-   - In the release branch, update the version in `src/mountainash_rules/__version__.py`
-   - Ensure it follows our CalVer format: `__version__ = 'YY.MM.MICRO'`
-   - Commit and push this change
-
-3. **Create Pull Request**
-   - Create a pull request from your release branch (`release/YY.MM.MICRO`) to the `main` branch
-   - The CI workflows will validate that only `release/*` or `hotfix/*` branches can target the `main` branch
-
-4. **Review and Merge**
-   - After review and approval, merge the pull request
-   - This will trigger the build and release workflow automatically
-
-5. **Monitor Release Process**
-   - The workflow will:
-     - Build the package
-     - Generate SBOMs (Software Bill of Materials)
-     - Create a GitHub release
-     - Upload the wheel file and SBOMs as assets
-     - Create and push a tag for the release
-
-## Creating a Hotfix
-
-If you need to create a hotfix for a production release:
-
-1. **Create a Hotfix Branch**
-   - Create a branch named `hotfix/YY.MM.MICRO` from the `main` branch
-   - Example: `hotfix/25.04.1`
-   - **Important**: Create matching hotfix branches in all dependency repositories that need fixes
-
-2. **Update Version**
-   - Update the version in `src/mountainash_rules/__version__.py`
-   - Increment the micro version: `__version__ = 'YY.MM.MICRO+1'`
-   - Commit and push your changes
-
-3. **Create Pull Request**
-   - Create a pull request from your hotfix branch to the `main` branch
-   - After review and approval, merge the pull request
-
-4. **Monitor Release Process**
-   - The workflow will automatically create a production release
-
-## Creating a Release Candidate
-
-1. **Create Pull Request to Develop**
-   - Create a pull request to the `develop` branch
-   - After review and approval, merge the pull request
-
-2. **Monitor Release Process**
-   - The workflow will automatically:
-     - Determine the next RC number for this version
-     - Build the package with an RC suffix (e.g., `25.04.0rc1`)
-     - Create a pre-release on GitHub
-
-## Creating a Beta Release
-
-1. **Create a Feature or Bugfix Branch**
-   - Create a branch with the naming convention `feature/feature-name` or `bugfix/bug-name`
-   - For complex features that affect multiple repositories, create matching feature branches in related repositories
-
-2. **Create Pull Request**
-   - Create a pull request to any branch other than `main` or `develop`
-   - After review and approval, merge the pull request
-
-3. **Monitor Release Process**
-   - The workflow will automatically:
-     - Build the package with a beta suffix (e.g., `25.04.0beta.feature-name.1`)
-     - Create a pre-release on GitHub
-
-## Artifacts Produced by the Release Process
-
-Each release generates the following artifacts:
-
-- **Wheel file**: `mountainash_rules-{version}-py3-none-any.whl`
-- **Full SBOM**: `mountainash-utils-rules-{version}-sbom-full.xml`
-- **Direct dependencies SBOM**: `mountainash-utils-rules-{version}-sbom-direct.xml`
-
-## CI Workflow and Dependency Resolution
-
-Our CI workflows use the following process for resolving dependencies:
-
-1. Each workflow attempts to check out dependencies from branches in this order:
-   - First: The same branch name as the current branch (e.g., `release/25.04.0`)
-   - Second: The `develop` branch (integration branch with latest features)
-   - Last resort: The `main` branch (stable production code)
-
-2. For the pytest workflow, you can manually override the fallback branch when triggering the workflow.
-
-## Notes and Troubleshooting
-
-- The workflow checks for existing tags and releases. If a tag or release already exists for the version you're trying to release, the workflow will fail.
-
-- **Common dependency issues**:
-  - If you see errors like `No solution found when resolving dependencies`, it typically means your dependencies are being pulled from incompatible branches.
-  - Check which dependency repositories need matching branches created.
-  - Verify version compatibility across your repositories.
-
-- If the release workflow fails, check the workflow logs for any error messages.
-
-- Ensure that all necessary secrets and permissions are correctly set up in the repository settings.
-
-- For any other issues, please contact the maintainers or create an issue in the repository.
+See the [shared release procedures](https://github.com/mountainash-io/mountainash-central/blob/main/05.devops/releases/shared/README.md)
+for the distinction between source/wheelhouse rehearsal, public-only readiness, and
+actual publication.

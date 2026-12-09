@@ -19,13 +19,21 @@ Polars and Ibis-DuckDB are the supported and tested backends ([backend support](
 
 ## Installation
 
+Requires **Python 3.12+**. Runtime dependencies are `mountainash[ibis]`, `mountainash-files` and `mountainash-transport` 0.1 from PyPI, plus `duckdb<2.0` and `pydantic` 2.
+
+```bash
+pip install mountainash-rules
+```
+
+`mountainash-rules` itself is not yet on PyPI; until its first release, install from source. For development, clone the sibling repositories (`mountainash`, `mountainash-data`, `mountainash-files`, `mountainash-transport`, `mountainash-settings`, `mountainash-auth-client`) next to this one; Hatch installs them by path, constrained through `requirements-hatch.txt`:
+
 ```bash
 git clone https://github.com/mountainash-io/mountainash-rules.git
 cd mountainash-rules
 hatch env create
 ```
 
-The package is pure Python. Resolve the configured `mountainash` dependency at delivered merge `cc9942c223b0d1f7521f987676623d4ba69ea7c6` or a descendant containing PRs #413, #414, #419 and #420, together with `mountainash-files`, `mountainash-transport`, `mountainash-data` and `mountainash-settings` (see `hatch.toml`). This requirement names a delivered dependency revision, not an invented release version or checkout layout. Keep resolved dependency revisions and installed packages aligned when comparing local results with CI; an existing Hatch environment can contain older non-editable dependency copies.
+An existing Hatch environment can hold older non-editable dependency copies; recreate it when comparing local results with CI.
 
 ## Quick Start
 
