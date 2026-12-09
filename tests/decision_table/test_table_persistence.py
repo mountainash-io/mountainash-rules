@@ -22,7 +22,7 @@ import polars as pl
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from mountainash_transport import resolve_storage, storage
+from mountainash_transport import StorageFacade, resolve_storage
 
 from mountainash_rules.core.aggregate import Aggregate
 from mountainash_rules.core.constants import DataType, MatchStrategy
@@ -450,7 +450,7 @@ def test_verification_reads_bytes_through_the_transport_facade_and_loads_no_rela
     table = every_kind(backend_name)
     table.save(target)
     facades = []
-    real_storage = persistence.storage
+    real_storage = persistence.StorageFacade
 
     def recording_storage(*args, **kwargs):
         facades.append(real_storage(*args, **kwargs))
@@ -459,7 +459,7 @@ def test_verification_reads_bytes_through_the_transport_facade_and_loads_no_rela
     def forbidden(*_args, **_kwargs):
         raise AssertionError("verification must not parse or build relations")
 
-    monkeypatch.setattr(persistence, "storage", recording_storage)
+    monkeypatch.setattr(persistence, "StorageFacade", recording_storage)
     monkeypatch.setattr(persistence, "parse", forbidden)
     monkeypatch.setattr(persistence, "from_arrow", forbidden)
 
@@ -528,7 +528,7 @@ REMOTE = pytest.mark.skipif(
 def scratch_storage(path: str):
     """A transport facade on the scratch location, for cleanup and tampering."""
     profile, auth = resolve_storage(os.environ[SCRATCH_PROFILE_ENV])
-    return storage(persistence.detect_provider_from_path(path), profile, auth_profile=auth)
+    return StorageFacade(persistence.detect_provider_from_path(path), profile, auth_profile=auth)
 
 
 @pytest.fixture

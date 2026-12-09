@@ -27,7 +27,6 @@ from mountainash_transport import (
     StorageFacade,
     detect_provider_from_path,
     resolve_storage,
-    storage,
 )
 
 from mountainash_rules.core.dimension import DimensionsMetadata
@@ -73,7 +72,7 @@ def _open_storage(path: str, storage_profile: t.Any) -> StorageFacade:
     auth = None
     if isinstance(storage_profile, str):
         storage_profile, auth = resolve_storage(storage_profile)
-    return storage(detect_provider_from_path(path), storage_profile, auth_profile=auth)
+    return StorageFacade(detect_provider_from_path(path), storage_profile, auth_profile=auth)
 
 
 def _sink(path: str, storage_profile: t.Any) -> FileSinkSpec:

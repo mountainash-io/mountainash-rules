@@ -50,11 +50,12 @@ Construction and application log the backend executions they issue at stage boun
 
 ## Mountainash revision
 
-Mountainash is not yet published to PyPI and is not pinned in `pyproject.toml`; test environments
-install it by path (`hatch.toml`). Use delivered merge `cc9942c223b0d1f7521f987676623d4ba69ea7c6`
-or a descendant containing the shared-schema and resolved-container changes (PRs #413 and #414),
-zipped multi-column explode (PR #419, backlog #377), and null/empty-list explode semantics
-(PR #420, backlog #378).
+Mountainash, `mountainash-files` and `mountainash-transport` are declared in `pyproject.toml` at
+`>=0.1.0,<0.2` (PyPI); development and test environments install the sibling checkouts by path
+(`hatch.toml`). Mountainash 0.1.0 contains the shared-schema and resolved-container changes
+(PRs #413 and #414), zipped multi-column explode (PR #419, backlog #377), and null/empty-list
+explode semantics (PR #420, backlog #378). Persistence builds its storage facade with
+`StorageFacade(...)`; Transport 0.1.0 no longer has the `storage()` factory.
 Set payloads cast list items with a resolved `ListDtype` (`cast_items(dtype=...)`); the retired
 `item_type=` argument is not accepted.
 
