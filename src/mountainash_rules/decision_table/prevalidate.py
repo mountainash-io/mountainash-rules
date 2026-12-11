@@ -3,27 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any
 
 import mountainash.expressions as ma
-from mountainash.core.dtypes import ListDtype, dtype_family
 
-from mountainash_rules.core.constants import DataType
-from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.core.type_families import type_family
+from mountainash_rules.core.dimension import Dimension, DimensionsMetadata
 from mountainash_rules.core.strategies import strategy_for
+from mountainash_rules.core.type_families import type_family
 from mountainash_rules.decision_table.fields import BOUND_SCOPE, BOUND_UUID, SOURCE_UUID
+from mountainash_rules.decision_table.findings import Finding
+from mountainash_rules.decision_table.prevalidate_schema import SchemaPass, outputs_admitted, run_schema_pass
 from mountainash_rules.decision_table.strategies import unsatisfiable_rules
-
-
-@dataclass(frozen=True, order=True)
-class Finding:
-    """One deterministic authored-data contract finding."""
-
-    kind: str
-    severity: Literal["error", "warning"]
-    detail: str
-    rule_uuids: tuple[Any, ...] = ()
 
 
 class DataContractError(ValueError):
@@ -57,109 +47,6 @@ def _declared_scopes(metadata: DimensionsMetadata) -> set[str]:
     return scopes or {"default"}
 
 
-def _schema_type_compatible(dtype: Any, field: ContextField, is_set: bool) -> bool:
-    """Cheap schema admission for empty relations; values receive full checking."""
-    family = dtype_family(dtype)
-    if field.wildcard_declared and field.wildcard is None and "null" in str(family).lower():
-        return True
-    if is_set:
-        # List descriptors differ among supported backends but expose a stable
-        # family name; values are still inspected below when rows exist.
-        return "list" in str(family).lower() or "array" in str(family).lower()
-    return type_family(field.data_type).admits_rule_scalar(dtype, timezone=field.timezone)
-
-
-def _list_element_schema_compatible(dtype: Any, field: ContextField) -> bool:
-    """Check a concrete list element descriptor without materializing rows."""
-    if not isinstance(dtype, ListDtype):
-        return False
-    return type_family(field.data_type).admits_rule_element(dtype.element, field)
-
-
-def _dimension_findings(dim: Dimension, schema: dict[str, Any]) -> list[Finding]:
-    """Schema-level breaches of one dimension's strategy, rule columns and rule dtypes."""
-    errors: list[Finding] = []
-    definition = strategy_for(dim.match_strategy)
-    if not definition.admits(dim.field, "table"):
-        errors.append(Finding("unsupported_strategy_type", "error", f"{dim.dimension_name}: {dim.match_strategy.value} is incompatible with {dim.data_type.value}", ()))
-    shape = definition.operand_shape(dim)
-    for column in definition.operand_columns(dim):
-        is_set = shape == "list"
-        if column not in schema:
-            errors.append(Finding("missing_rule_column", "error", f"Missing rule column {column!r}", ()))
-        elif is_set and not _schema_type_compatible(schema[column], dim.field, True):
-            errors.append(Finding("incompatible_list_dtype", "error", f"{column!r} must be a list", ()))
-        elif is_set and not _list_element_schema_compatible(schema[column], dim.field):
-            errors.append(Finding("incompatible_list_element", "error", f"{column!r} has incompatible element type", ()))
-        elif shape not in ("text", "int8") and not _schema_type_compatible(schema[column], dim.field, is_set):
-            errors.append(Finding("incompatible_rule_dtype", "error", f"Rule column {column!r} is incompatible with {dim.data_type.value}", ()))
-    return errors
-
-
-def _add_schema_findings(metadata: DimensionsMetadata, schema: dict[str, Any], errors: list[Finding]) -> None:
-    if metadata.uuid_column is None:
-        errors.append(Finding("missing_uuid_column", "error", "Metadata must declare uuid_column", ()))
-    elif metadata.uuid_column not in schema:
-        errors.append(Finding("missing_uuid_column", "error", f"Missing UUID column {metadata.uuid_column!r}", ()))
-    if metadata.scope_column is not None and metadata.scope_column not in schema:
-        errors.append(Finding("missing_scope_column", "error", f"Missing scope column {metadata.scope_column!r}", ()))
-    for dim in metadata.dimensions:
-        errors.extend(_dimension_findings(dim, schema))
-    for output in metadata.outputs:
-        if output.contribution_column not in schema:
-            errors.append(Finding("missing_contribution_column", "error", f"Missing contribution column {output.contribution_column!r}", ()))
-        elif not type_family(output.data_type).admits_rule_scalar(schema[output.contribution_column], timezone=output.timezone):
-            errors.append(Finding(
-                "incompatible_contribution_dtype",
-                "error",
-                f"Contribution column {output.contribution_column!r} is incompatible with {output.data_type.value}",
-                (),
-            ))
-    types: dict[str, set[DataType]] = {}
-    scopes: dict[str, set[str]] = {}
-    for output in metadata.outputs:
-        types.setdefault(output.output_name, set()).add(output.data_type)
-        scopes.setdefault(output.output_name, set()).add(output.scope or "default")
-    for name, data_types in types.items():
-        if len(data_types) > 1:
-            errors.append(Finding("output_type_conflict", "error", f"Output {name!r} has incompatible types across scopes", tuple(sorted(scopes[name]))))
-
-
-def _signature_columns_available(schema: dict[str, Any], metadata: DimensionsMetadata) -> bool:
-    if metadata.uuid_column is None or metadata.uuid_column not in schema:
-        return False
-    if metadata.scope_column is not None and metadata.scope_column not in schema:
-        return False
-    output_types: dict[str, set[DataType]] = {}
-    for output in metadata.outputs:
-        output_types.setdefault(output.output_name, set()).add(output.data_type)
-        if (
-            output.contribution_column not in schema
-            or not type_family(output.data_type).admits_rule_scalar(
-                schema[output.contribution_column],
-                timezone=output.timezone,
-            )
-        ):
-            return False
-    if any(len(types) > 1 for types in output_types.values()):
-        return False
-    for dim in metadata.dimensions:
-        definition = strategy_for(dim.match_strategy)
-        shape = definition.operand_shape(dim)
-        columns = definition.operand_columns(dim)
-        if any(column is None or column not in schema for column in columns):
-            return False
-        if shape == "list" and not _list_element_schema_compatible(schema[dim.resolved_rule_field], dim.field):
-            return False
-        if shape == "scalar" and any(
-            not _schema_type_compatible(schema[column], dim.field, False)
-            and "null" not in str(dtype_family(schema[column])).lower()
-            for column in columns
-        ):
-            return False
-    return True
-
-
 def _signature_findings(
     evidence: Any,
     keys: list[str],
@@ -182,15 +69,22 @@ def _signature_findings(
         errors.append(Finding(kind, "error", detail.format(scope=group[0]), _uuids(uuids)))
 
 
-def _signatures(relation: Any, metadata: DimensionsMetadata, errors: list[Finding], malformed: set[Any]) -> None:
+def _signatures_available(metadata: DimensionsMetadata, schema: dict[str, Any], passed: SchemaPass) -> bool:
+    """Every dimension and output is admitted, so each rule has a meaningful signature."""
+    return len(passed.sound) == len(metadata.dimensions) and outputs_admitted(metadata, schema)
+
+
+def _signatures(
+    relation: Any, metadata: DimensionsMetadata, errors: list[Finding], malformed: set[Any], *, available: bool
+) -> None:
     """Diagnose duplicate and conflicting signatures without materializing authored rows.
 
     Rules reported for a malformed cell (``malformed`` UUIDs) are dropped before grouping, all of their
     rows included, so duplicate and conflict qualification is recomputed over the remaining rows.
     """
-    schema = relation.collect_schema(allow_execution=False)
-    if not _signature_columns_available(schema, metadata):
+    if not available:
         return
+    schema = relation.collect_schema(allow_execution=False)
     if malformed:
         relation = relation.filter((~ma.col(metadata.uuid_column).is_in(sorted(malformed, key=repr))).fill_null(True))
 
@@ -411,13 +305,10 @@ def prevalidate(rules: Any, metadata: DimensionsMetadata) -> ValidatedRules:
     captured = rules.snapshot()
     copied_metadata = metadata.model_copy(deep=True)
     schema = captured.collect_schema(allow_execution=False)
-    errors: list[Finding] = []
-    _add_schema_findings(copied_metadata, schema, errors)
+    passed = run_schema_pass(copied_metadata, schema)
+    errors: list[Finding] = list(passed.findings)
     _relation_value_findings(captured, copied_metadata, errors)
-    # Scope-dependent checks need the declared scope column; a missing one is already a finding.
-    identified = copied_metadata.uuid_column in schema and (
-        copied_metadata.scope_column is None or copied_metadata.scope_column in schema
-    )
+    identified = passed.identified
     if identified:
         scoped = (
             captured.with_columns(ma.lit("default").alias("__pv_scope"))
@@ -436,14 +327,17 @@ def prevalidate(rules: Any, metadata: DimensionsMetadata) -> ValidatedRules:
                 (row[copied_metadata.uuid_column],),
             ))
     blocked = {uuid for finding in errors if finding.kind in _CELL_BREACHES for uuid in finding.rule_uuids}
-    _signatures(captured, copied_metadata, errors, blocked)
+    _signatures(captured, copied_metadata, errors, blocked, available=identified and _signatures_available(copied_metadata, schema, passed))
     warnings: list[Finding] = []
     if identified:
         # A warning needs only its own condition columns, so dimensions with schema breaches are
         # skipped while the others still report.
-        sound = [dim for dim in copied_metadata.dimensions if not _dimension_findings(dim, schema)]
-        empty, covered = _empty_set_findings(captured, copied_metadata, sound)
-        warnings = empty + _unsatisfiable_findings(captured, copied_metadata, sound, blocked, covered)
+        empty, covered = _empty_set_findings(
+            captured, copied_metadata, [dim for dim in copied_metadata.dimensions if dim.dimension_name in passed.sound]
+        )
+        warnings = empty + _unsatisfiable_findings(
+            captured, copied_metadata, [dim for dim in copied_metadata.dimensions if dim.dimension_name in passed.sound], blocked, covered
+        )
     breaches, found_warnings = _sorted_findings(errors), _sorted_findings(warnings)
     if breaches:
         raise DataContractError(breaches, found_warnings)

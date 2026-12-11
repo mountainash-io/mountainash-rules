@@ -18,7 +18,7 @@ from dataclasses import dataclass
 
 import mountainash.expressions as ma
 from mountainash import DecimalDtype
-from mountainash.core.dtypes import ListDtype, dtype_family
+from mountainash.core.dtypes import ListDtype
 from mountainash.expressions import BaseExpressionAPI
 
 from mountainash_rules.core import lowering as low
@@ -27,6 +27,7 @@ from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension
 from mountainash_rules.core.errors import StrategyError
 from mountainash_rules.core.numeric import exact_literal, literal_dtype, same_scalar_type, typed_marker_predicate
+from mountainash_rules.core.schema_admission import schema_admits_list, schema_admits_scalar
 from mountainash_rules.core.set_wildcard import set_state_schema
 from mountainash_rules.core.type_families import type_family
 
@@ -219,13 +220,6 @@ def _points(dim: Dimension, values: t.Iterable[t.Any], role: Role) -> frozenset:
         if family.reduce(dim.field, authored) == authored:
             points.add(authored)
     return frozenset(points)
-
-
-def _list_like(dtype: t.Any, field: ContextField) -> bool:
-    family = str(dtype_family(dtype)).lower()
-    if field.wildcard_declared and field.wildcard is None and "null" in family:
-        return True
-    return "list" in family or "array" in family
 
 
 def _mixed_marker(dim: Dimension, dtype: t.Any, column: str) -> BaseExpressionAPI | None:
@@ -540,7 +534,7 @@ class _SetStrategy(_Equality):
         column = dim.resolved_rule_field
         raw = ma.col(column)
         found = []
-        if _list_like(schema[column], dim.field):
+        if schema_admits_list(schema[column], dim.field):
             ordered = raw.list.sort()
             null_element = raw.list.len().gt(0) & (ordered.list.first().is_null() | ordered.list.last().is_null())
             found.append(Check("null_list_element", f"{column!r} contains null", null_element.fill_null(False)))
@@ -783,7 +777,7 @@ class Truthy(_Ternary):
 
     def _row_checks(self, dim, schema):
         column = dim.resolved_rule_field
-        if not type_family(dim.data_type).admits_rule_scalar(schema[column], timezone=dim.field.timezone):
+        if not schema_admits_scalar(schema[column], dim.field):
             return []
         value, wildcard = self._cell(dim, schema, column, quantise=False)
         mapped = [key for key in dim.field.truthy if key is not None]
