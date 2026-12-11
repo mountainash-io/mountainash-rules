@@ -9,7 +9,8 @@ import pytest
 from mountainash_rules.core.constants import DataType
 from mountainash_rules.core.dimension import DimensionsMetadata
 from mountainash_rules.decision_table.build import build_decision_table
-from mountainash_rules.decision_table.table import DecisionTable, derive_entry_metadata, outcome_field
+from mountainash_rules.core.strategies import outcome_field
+from mountainash_rules.decision_table.table import DecisionTable, derive_entry_metadata
 
 from tests.decision_table.construction_support import rules_relation, validated_rules
 from tests.decision_table.table_fixtures import (

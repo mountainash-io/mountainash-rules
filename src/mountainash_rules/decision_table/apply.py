@@ -39,22 +39,19 @@ import mountainash.expressions as ma
 from mountainash.expressions import BaseExpressionAPI
 from mountainash.relations import Relation, relation
 
-from mountainash_rules.core.compiler import truthy_outcome
 from mountainash_rules.core.constants import HitPolicy, MatchStrategy
 from mountainash_rules.core.context import bind_context_columns
 from mountainash_rules.core.dimension import Dimension, DimensionsMetadata
+from mountainash_rules.core.strategies import outcome_field, presence_column, truthy_outcome
 from mountainash_rules.decision_table.errors import DecisionTableError
 from mountainash_rules.decision_table.fields import TruthyField
 from mountainash_rules.decision_table.helpers import select_scopes
-from mountainash_rules.decision_table.table import OUTCOME_STRATEGIES, DecisionTable, outcome_field
+from mountainash_rules.decision_table.table import OUTCOME_STRATEGIES, DecisionTable
 
 logger = logging.getLogger(__name__)
 
 REQUEST_ID = "request_id"
 """The context column echoed as ``matches.request_id``."""
-
-PRESENCE_PREFIX = "__presence__"
-"""Prefix of the companion column carrying a converted list's per-row presence."""
 
 IDENTITY_COLUMNS = ("scope", "entry_id", "entry_sources_id")
 _BOUND_STRATEGIES = frozenset(
@@ -68,11 +65,6 @@ _BOUND_STRATEGIES = frozenset(
     }
 )
 """Outcome strategies read through the engine's context binding (typed value, null origin)."""
-
-
-def presence_column(field: str) -> str:
-    """The companion column holding ``field``'s presence for each row of a converted list."""
-    return f"{PRESENCE_PREFIX}{field}"
 
 
 def contexts_to_relation(contexts: t.Sequence[t.Any], fields: t.Iterable[str]) -> Relation:
@@ -382,5 +374,4 @@ __all__: t.Sequence[str] = (
     "MatchOperation",
     "MatchResult",
     "contexts_to_relation",
-    "presence_column",
 )

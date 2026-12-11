@@ -19,12 +19,21 @@ def set_state(
     field: str,
 ) -> tuple[BaseExpressionAPI, BaseExpressionAPI, BaseExpressionAPI]:
     """Return original wildcard, invalid authoring and safe comparison payload."""
+    return set_state_schema(rel.collect_schema(allow_execution=False), dim, field)
+
+
+def set_state_schema(
+    schema: t.Mapping[str, t.Any],
+    dim: Dimension,
+    field: str,
+) -> tuple[BaseExpressionAPI, BaseExpressionAPI, BaseExpressionAPI]:
+    """``set_state`` over a schema, so definitions bind without a relation."""
     family = type_family(dim.data_type)
 
     col = ma.col(field)
     marker_values = [dim.field.wildcard] if dim.field.wildcard_declared else []
     wildcard = col.is_null() if any(value is None for value in marker_values) else ma.lit(False)
-    dtype = rel.collect_schema(allow_execution=False)[field]
+    dtype = schema[field]
     if not isinstance(dtype, ListDtype):
         return wildcard, ma.lit(True), family.empty_list(dim.field, source_name=dim.resolved_rule_field)
     element_dtype = dtype.element
