@@ -192,9 +192,9 @@ def test_signature_canonicalizes_set_order_repetition_and_wildcard_payload(backe
     findings = _breaches(
         backend_name,
         {
-            "rule_id": ["set-a", "set-b", "wildcard-dirty", "wildcard-clean", "conflict"],
-            "regions": [["EU", "US", "EU"], ["US", "EU"], ["*", "EU"], ["*"], ["EU", "US"]],
-            "result": [1, 1, 2, 2, 3],
+            "rule_id": ["set-a", "set-b", "wildcard-dirty", "wildcard-clean", "wildcard-twin", "conflict"],
+            "regions": [["EU", "US", "EU"], ["US", "EU"], ["*", "EU"], ["*"], ["*"], ["EU", "US"]],
+            "result": [1, 1, 2, 2, 2, 3],
         },
         metadata,
         "signature_canonical_set",
@@ -206,8 +206,13 @@ def test_signature_canonicalizes_set_order_repetition_and_wildcard_payload(backe
         if finding.kind == "duplicate_rule"
     } == {
         ("set-a", "set-b"),
-        ("wildcard-clean", "wildcard-dirty"),
+        ("wildcard-clean", "wildcard-twin"),
     }
+    assert {
+        finding.rule_uuids
+        for finding in findings
+        if finding.kind == "mixed_wildcard_set"
+    } == {("wildcard-dirty",)}
     assert {
         finding.rule_uuids
         for finding in findings
@@ -238,16 +243,17 @@ def test_signature_uses_declared_decimal_scale(backend_name):
     findings = _findings(
         backend_name,
         {
-            "rule_id": ["same-scale-a", "same-scale-b", "different-scale"],
-            "amount": [Decimal("1.001"), Decimal("1.00"), Decimal("1.01")],
-            "result": [1, 1, 1],
+            "rule_id": ["same-scale-a", "same-scale-b", "different-scale", "finer-than-scale"],
+            "amount": [Decimal("1.0"), Decimal("1.00"), Decimal("1.01"), Decimal("1.001")],
+            "result": [1, 1, 1, 1],
         },
         metadata,
         "signature_decimal_scale",
     )
 
-    assert set(findings) == {"duplicate_rule"}
+    assert set(findings) == {"duplicate_rule", "decimal_scale_exceeded"}
     assert findings["duplicate_rule"].rule_uuids == ("same-scale-a", "same-scale-b")
+    assert findings["decimal_scale_exceeded"].rule_uuids == ("finer-than-scale",)
 
 
 @pytest.mark.parametrize("backend_name", ["polars", "ibis-duckdb"])

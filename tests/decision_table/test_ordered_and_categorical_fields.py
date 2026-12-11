@@ -14,8 +14,10 @@ from mountainash_rules.core.aggregate import Aggregate
 from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
 from mountainash_rules.decision_table.fields import OrderedField
+from mountainash_rules.decision_table.prevalidate import DataContractError
 
 from tests.decision_table.construction_support import (
+    captured_rules,
     cell_sources,
     engine_matches,
     folded_outputs,
@@ -243,10 +245,16 @@ def test_decimal_successor_at_scale_two(backend_name):
     [("half_away_from_zero", Decimal("1.51")), ("half_to_even", Decimal("1.50"))],
 )
 def test_decimal_exact_values_are_quantised_with_the_declared_rounding(backend_name, rounding, expected):
+    # Prevalidation rejects a value finer than the scale (D11); construction still reads it at the declared
+    # rounding for rules captured without prevalidation (no construction pruning, D8).
     data = {"rule_id": ["a"], "v": [Decimal("1.505")]}
-    _, _, _, coverage = run_stages_for(backend_name, data, decimal_field(rounding))
+    metadata = single_field_metadata(decimal_field(rounding))
+    _, _, coverage = run_stages(captured_rules(backend_name, data, metadata))
 
     assert cell_sources(coverage) == {("default", expected, expected): frozenset({"a"})}
+    with pytest.raises(DataContractError) as caught:
+        validated_rules(backend_name, data, metadata)
+    assert [(f.kind, f.rule_uuids) for f in caught.value.breaches] == [("decimal_scale_exceeded", ("a",))]
 
 
 def test_decimal_set_members_are_quantised_and_canonicalised(backend_name):
@@ -257,9 +265,20 @@ def test_decimal_set_members_are_quantised_and_canonicalised(backend_name):
         dimensions=(Dimension(dimension_name="v", context_field="v", match_strategy=M.SET_MEMBERSHIP),),
     )
     data = {"rule_id": ["a"], "v": [[Decimal("1.5050"), Decimal("1.5040"), Decimal("1.5049")]]}
-    validated = validated_rules(backend_name, data, metadata)
-    _, _, coverage = run_stages(validated)
+    # Prevalidation rejects elements finer than the scale (D11); construction still reads them at the declared
+    # rounding for rules captured without prevalidation (no construction pruning, D8).
+    _, _, coverage = run_stages(captured_rules(backend_name, data, metadata))
 
+    assert cell_sources(coverage) == {
+        ("default", Decimal("1.50"), Decimal("1.50")): frozenset({"a"}),
+        ("default", Decimal("1.51"), Decimal("1.51")): frozenset({"a"}),
+    }
+    with pytest.raises(DataContractError) as caught:
+        validated_rules(backend_name, data, metadata)
+    assert [(f.kind, f.rule_uuids) for f in caught.value.breaches] == [("decimal_scale_exceeded", ("a",))]
+
+    valid = {"rule_id": ["a"], "v": [[Decimal("1.51"), Decimal("1.50"), Decimal("1.51")]]}
+    _, _, coverage = run_stages(validated_rules(backend_name, valid, metadata))
     assert cell_sources(coverage) == {
         ("default", Decimal("1.50"), Decimal("1.50")): frozenset({"a"}),
         ("default", Decimal("1.51"), Decimal("1.51")): frozenset({"a"}),

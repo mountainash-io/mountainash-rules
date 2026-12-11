@@ -17,15 +17,16 @@ import typing as t
 from dataclasses import dataclass
 
 import mountainash.expressions as ma
-from mountainash.core.dtypes import dtype_family
+from mountainash import DecimalDtype
+from mountainash.core.dtypes import ListDtype, dtype_family
 from mountainash.expressions import BaseExpressionAPI
 
 from mountainash_rules.core import lowering as low
 from mountainash_rules.core import regions as reg
-from mountainash_rules.core.constants import MatchStrategy
+from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension
 from mountainash_rules.core.errors import StrategyError
-from mountainash_rules.core.numeric import exact_literal, typed_marker_predicate
+from mountainash_rules.core.numeric import exact_literal, literal_dtype, same_scalar_type, typed_marker_predicate
 from mountainash_rules.core.set_wildcard import set_state_schema
 from mountainash_rules.core.type_families import type_family
 
@@ -227,6 +228,17 @@ def _list_like(dtype: t.Any, field: ContextField) -> bool:
     return "list" in family or "array" in family
 
 
+def _mixed_marker(dim: Dimension, dtype: t.Any, column: str) -> BaseExpressionAPI | None:
+    """D10: a set holding the declared non-null marker together with other values."""
+    marker = dim.field.wildcard
+    if not dim.field.wildcard_declared or marker is None or not isinstance(dtype, ListDtype):
+        return None
+    if not same_scalar_type(dtype.element, literal_dtype(marker)):
+        return None
+    col = ma.col(column)
+    return col.list.contains(exact_literal(marker)).fill_null(False) & col.list.len().gt(1)
+
+
 _PLAIN_REGEX = re.compile(r"^\^?[A-Za-z0-9_ \-]*\$?$")
 
 
@@ -253,6 +265,8 @@ class StrategyDefinition:
     tests_nullness: t.ClassVar[bool] = False
     #: application binds a context column for it (typed value, null origin)
     binds_context: t.ClassVar[bool] = False
+    #: authored DECIMAL operands are read at the declared scale (finer values are a breach)
+    quantises_decimal: t.ClassVar[bool] = False
     #: pattern strategies: kind registered with ``regions`` and the Python test used for it
     pattern_kind: t.ClassVar[str | None] = None
     py_pattern_test: t.ClassVar[t.Callable[[str, t.Any], bool | None] | None] = None
@@ -322,7 +336,52 @@ class StrategyDefinition:
     # checks and signature ----------------------------------------------------
     def checks(self, dim: Dimension, schema: t.Mapping[str, t.Any]) -> list[Check]:
         """Row checks over the rule relation (blocking breaches and warnings)."""
+        return [*self._row_checks(dim, schema), *self._decimal_scale_checks(dim, schema)]
+
+    def _row_checks(self, dim: Dimension, schema: t.Mapping[str, t.Any]) -> list[Check]:
         return []
+
+    def _decimal_scale_checks(self, dim: Dimension, schema: t.Mapping[str, t.Any]) -> list[Check]:
+        """D11: an authored DECIMAL value finer than the declared scale is rejected, never rounded.
+
+        The value and its declared-scale reading are compared as floats: backends refuse to compare
+        decimals of unrelated precision and scale (Ibis: ``decimal(4, 3)`` against ``decimal(8, 2)``),
+        and a decimal cast target cannot be widened beyond 16 digits to make them comparable.
+        """
+        if not self.quantises_decimal or dim.field.data_type is not DataType.DECIMAL:
+            return []
+        field, family = dim.field, type_family(dim.data_type)
+        found = []
+        for column in self.operand_columns(dim):
+            dtype = schema[column]
+            if self.is_set:
+                if not (isinstance(dtype, ListDtype) and isinstance(dtype.element, DecimalDtype)):
+                    continue
+                element = ma.element()
+                differs = element.cast(float).ne(family.quantise(field, element).cast(float))
+                finer = ma.col(column).list.filter(differs).list.len().gt(0)
+                found.append(
+                    Check(
+                        "decimal_scale_exceeded",
+                        f"{column!r} has an element with more than {field.scale} decimal places",
+                        finer.fill_null(False),
+                    )
+                )
+                continue
+            if not isinstance(dtype, DecimalDtype):
+                continue
+            raw = ma.col(column)
+            wildcard = typed_marker_predicate(raw, dtype, _markers(dim))
+            finer = ~wildcard & raw.is_not_null() & raw.cast(float).ne(family.quantise(field, raw).cast(float))
+            found.append(
+                Check(
+                    "decimal_scale_exceeded",
+                    f"{column!r} has values with more than {field.scale} decimal places: {{values}}",
+                    finer.fill_null(False),
+                    evidence_column=column,
+                )
+            )
+        return found
 
     def signature(
         self, dim: Dimension, schema: t.Mapping[str, t.Any]
@@ -396,6 +455,8 @@ class StrategyDefinition:
 
 
 class _Equality(StrategyDefinition):
+    quantises_decimal = True
+
     def admits(self, field: ContextField, role: Role) -> bool:
         return True if role == "engine" else type_family(field.data_type).supports_table_equality
 
@@ -475,7 +536,7 @@ class _SetStrategy(_Equality):
         payload = ma.when(wildcard).then(raw.list.filter(ma.lit(False))).otherwise(raw)
         return [(wildcard, ma.lit(False), type_family(dim.data_type).signature_list(payload, dim.field))]
 
-    def checks(self, dim, schema):
+    def _row_checks(self, dim, schema):
         column = dim.resolved_rule_field
         raw = ma.col(column)
         found = []
@@ -483,6 +544,11 @@ class _SetStrategy(_Equality):
             ordered = raw.list.sort()
             null_element = raw.list.len().gt(0) & (ordered.list.first().is_null() | ordered.list.last().is_null())
             found.append(Check("null_list_element", f"{column!r} contains null", null_element.fill_null(False)))
+            mixed = _mixed_marker(dim, schema[column], column)
+            if mixed is not None:
+                found.append(
+                    Check("mixed_wildcard_set", f"{column!r} mixes the wildcard marker with values", mixed.fill_null(False))
+                )
         kind, detail = self.empty_warning
         found.append(Check(kind, f"{column!r} {detail}", raw.list.len().eq(0).fill_null(False), severity="warning"))
         return found
@@ -548,6 +614,7 @@ class SetExclusion(_SetStrategy):
 
 class _Ordered(StrategyDefinition):
     plan_kind = "positive"
+    quantises_decimal = True
 
     def admits(self, field, role):
         family = type_family(field.data_type)
@@ -666,7 +733,7 @@ class Presence(_Ternary):
             return reg.Everything()
         return reg.Null() if value == "IS_NULL" else reg.NotNull()
 
-    def checks(self, dim, schema):
+    def _row_checks(self, dim, schema):
         column = dim.resolved_rule_field
         value = ma.col(column)
         declared = typed_marker_predicate(value, schema[column], _markers(dim))
@@ -714,7 +781,7 @@ class Truthy(_Ternary):
         preimage = frozenset(key for key, mapped in mapping.items() if mapped == outcome)
         return reg.Condition(("truthy", dim.context_field), frozenset([outcome]), values=preimage)
 
-    def checks(self, dim, schema):
+    def _row_checks(self, dim, schema):
         column = dim.resolved_rule_field
         if not type_family(dim.data_type).admits_rule_scalar(schema[column], timezone=dim.field.timezone):
             return []
@@ -756,7 +823,7 @@ class Outcome(_Ternary):
             return reg.Everything()  # scores 0 everywhere: no constraint
         return reg.Condition(("outcome", dim.context_field), frozenset([value]), outcome_of=lambda observed: observed)
 
-    def checks(self, dim, schema):
+    def _row_checks(self, dim, schema):
         column = dim.resolved_rule_field
         value = ma.col(column)
         invalid = value.ne(-1) & value.ne(0) & value.ne(1)

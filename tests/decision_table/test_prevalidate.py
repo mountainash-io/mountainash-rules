@@ -43,16 +43,19 @@ def test_prevalidate_captures_rules_and_owns_frozen_metadata():
 def test_prevalidate_aggregates_identity_value_and_duplicate_breaches():
     source = relation(
         {
-            "rule_id": ["same", "same"],
-            "region": [None, None],
+            "rule_id": ["same", "same", "nulled", "nulled-twin"],
+            "region": ["EU", "EU", None, None],
         }
     )
 
     with pytest.raises(Exception) as caught:
         prevalidate(source, metadata())
 
-    findings = {finding.kind for finding in caught.value.breaches}
-    assert {"duplicate_uuid", "null_rule_cell", "duplicate_rule"} <= findings
+    findings = {finding.kind: finding for finding in caught.value.breaches}
+    assert {"duplicate_uuid", "null_rule_cell", "duplicate_rule"} <= set(findings)
+    # a rule reported for a malformed (null) cell has no meaningful signature: it is not also a duplicate
+    assert findings["null_rule_cell"].rule_uuids == ("nulled", "nulled-twin")
+    assert findings["duplicate_rule"].rule_uuids == ("same",)
 
 def test_prevalidate_reports_duplicate_and_conflicting_normalized_rules():
     source = relation(
@@ -222,7 +225,7 @@ def test_prevalidate_canonicalizes_set_order_and_decimal_scale_for_signatures():
         {
             "rule_id": ["r1", "r2"],
             "amounts": [
-                [Decimal("1.001"), Decimal("2.00"), Decimal("2.00")],
+                [Decimal("1.00"), Decimal("2.00"), Decimal("2.00")],
                 [Decimal("2.0"), Decimal("1.00")],
             ],
         }
@@ -235,7 +238,7 @@ def test_prevalidate_canonicalizes_set_order_and_decimal_scale_for_signatures():
     assert duplicate.rule_uuids == ("r1", "r2")
 
 
-def test_prevalidate_treats_a_wildcard_inside_a_set_as_ignoring_other_payload():
+def test_prevalidate_rejects_a_wildcard_mixed_into_a_set():
     declared = DimensionsMetadata(
         uuid_column="rule_id",
         fields=(ContextField(name="region", data_type=DataType.STR, wildcard="*"),),
@@ -258,8 +261,9 @@ def test_prevalidate_treats_a_wildcard_inside_a_set_as_ignoring_other_payload():
     with pytest.raises(Exception) as caught:
         prevalidate(source, declared)
 
-    duplicate = next(finding for finding in caught.value.breaches if finding.kind == "duplicate_rule")
-    assert duplicate.rule_uuids == ("clean", "dirty")
+    mixed = next(finding for finding in caught.value.breaches if finding.kind == "mixed_wildcard_set")
+    assert mixed.rule_uuids == ("dirty",)
+    assert all(finding.kind != "duplicate_rule" for finding in caught.value.breaches)
 
 
 def test_normalized_signatures_are_scoped_and_ignore_undeclared_columns():
