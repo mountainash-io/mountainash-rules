@@ -1,10 +1,9 @@
-"""Field families and the shared region vocabulary for DecisionTable construction.
+"""Field families for DecisionTable construction.
 
-A *region* is the semantic description of what one rule cell covers on one
-field: ``point``, ``interval``, ``everything``, ``matches`` or ``outcome`` (plus
-``members`` for a union of points and ``negation`` for the negated forms that
-live in their own table column).  Strategies (``strategies.py``) lower a rule
-cell into a region; a *field family* interprets that region:
+Strategy definitions (``mountainash_rules.core.strategies``) lower a rule cell into
+a ``core.lowering`` region (``point``, ``bounds``, ``any_value``, ``matches`` or
+``outcome``, plus ``members`` and ``negation``); a *field family* interprets that
+region:
 
 * ``OrderedField`` (INT, DECIMAL, DATE, DATETIME) cuts the field into closed
   intervals; equality is a one-point interval.
@@ -22,7 +21,6 @@ from __future__ import annotations
 
 import abc
 import typing as t
-from dataclasses import dataclass
 
 import mountainash.expressions as ma
 from mountainash.expressions import BaseExpressionAPI
@@ -30,6 +28,24 @@ from mountainash.relations import Relation, concat
 
 from mountainash_rules.core.constants import MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension
+from mountainash_rules.core.lowering import (
+    AnyValue,
+    Bounds,
+    Matches,
+    Members,
+    Negation,
+    Outcome,
+    Point,
+    Region,
+    Unsatisfiable,
+    any_value,
+    bounds,
+    matches,
+    members,
+    outcome,
+    point,
+    unsatisfiable,
+)
 from mountainash_rules.core.numeric import exact_literal, typed_marker_predicate
 from mountainash_rules.core.set_wildcard import set_state
 from mountainash_rules.core.type_families import type_family
@@ -61,123 +77,6 @@ TRUTHY_STRATEGIES = PATTERN_STRATEGIES | {
     MatchStrategy.OUTCOME,
 }
 NEGATION_STRATEGIES = frozenset({MatchStrategy.NOT_EQUAL, MatchStrategy.SET_EXCLUSION})
-
-
-# ---------------------------------------------------------------------------
-# Region vocabulary
-# ---------------------------------------------------------------------------
-
-
-class Region:
-    """Base class of the semantic region vocabulary."""
-
-
-@dataclass(frozen=True)
-class Point(Region):
-    """One value: an ordered one-point interval or an unordered named value."""
-
-    value: t.Any
-    wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Interval(Region):
-    """Closed interval; an endpoint of ``None`` is unbounded (the type bound)."""
-
-    low: t.Any = None
-    high: t.Any = None
-    low_wildcard: t.Any = False
-    high_wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Members(Region):
-    """Union of point matches over a set of values."""
-
-    values: t.Any
-    wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Everything(Region):
-    """No constraint: every piece, or ternary unknown for a truthy condition."""
-
-
-@dataclass(frozen=True)
-class Matches(Region):
-    """A pattern condition: outcome 1 on a match, -1 otherwise, 0 when unknown."""
-
-    pattern: t.Any
-    strategy: MatchStrategy | None = None
-    wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Outcome(Region):
-    """A required ternary outcome.  ``condition`` records the pattern it derives from."""
-
-    value: t.Any
-    wildcard: t.Any = False
-    condition: Matches | None = None
-
-
-@dataclass(frozen=True)
-class Negation(Region):
-    """Negated match, stored in its own table column carrying the authored value."""
-
-    region: Region
-
-
-@dataclass(frozen=True)
-class Unsatisfiable(Region):
-    """Structurally empty coverage or conditions."""
-
-    reason: str
-    kind: t.ClassVar[str] = "unsatisfiable_rule"
-
-
-def point(value: t.Any, *, wildcard: t.Any = False) -> Point:
-    return Point(value, wildcard)
-
-
-def interval(
-    low: t.Any = None,
-    high: t.Any = None,
-    *,
-    low_wildcard: t.Any = False,
-    high_wildcard: t.Any = False,
-) -> Interval:
-    return Interval(low, high, low_wildcard, high_wildcard)
-
-
-def members(values: t.Any, *, wildcard: t.Any = False) -> Members:
-    return Members(values, wildcard)
-
-
-def everything() -> Everything:
-    return Everything()
-
-
-def matches(
-    pattern: t.Any,
-    strategy: MatchStrategy | None = None,
-    *,
-    wildcard: t.Any = False,
-) -> Matches:
-    return Matches(pattern, strategy, wildcard)
-
-
-def outcome(value: t.Any, *, wildcard: t.Any = False) -> Outcome:
-    return Outcome(value, wildcard)
-
-
-def negation(region: Region) -> Negation:
-    return Negation(region)
-
-
-def unsatisfiable(reason: str) -> Unsatisfiable:
-    """The named interface prevalidation and construction share for empty coverage."""
-    return Unsatisfiable(reason)
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +148,7 @@ def concrete_flag(region: Region) -> BaseExpressionAPI:
     """True where an interpreted region constrains the field (is not the field's wildcard)."""
     if isinstance(region, Negation):
         return concrete_flag(region.region)
-    if isinstance(region, Interval):
+    if isinstance(region, Bounds):
         low = ma.lit(False) if region.low is None else ~_flag(region.low_wildcard)
         high = ma.lit(False) if region.high is None else ~_flag(region.high_wildcard)
         return low | high
@@ -276,14 +175,14 @@ class Field(abc.ABC):
     def point(self, value: t.Any, *, wildcard: t.Any = False) -> Point:
         return point(value, wildcard=wildcard)
 
-    def interval(self, low: t.Any = None, high: t.Any = None, **kwargs: t.Any) -> Interval:
-        return interval(low, high, **kwargs)
+    def bounds(self, low: t.Any = None, high: t.Any = None, **kwargs: t.Any) -> Bounds:
+        return bounds(low, high, **kwargs)
 
     def members(self, values: t.Any, *, wildcard: t.Any = False) -> Members:
         return members(values, wildcard=wildcard)
 
-    def everything(self) -> Everything:
-        return everything()
+    def any_value(self) -> AnyValue:
+        return any_value()
 
     def matches(
         self,
@@ -385,7 +284,7 @@ class Field(abc.ABC):
             return bound.select(
                 scope, uuid, tag, self.literal(region.value).alias(VALUE), _flag(region.wildcard).alias(WILDCARD)
             )
-        if isinstance(region, Everything):
+        if isinstance(region, AnyValue):
             typed_null = ma.lit(None).cast(self.context_field.value_dtype)
             return bound.select(scope, uuid, tag, typed_null.alias(VALUE), ma.lit(True).alias(WILDCARD))
         if isinstance(region, Members):
@@ -499,11 +398,11 @@ class OrderedField(Field):
             return region
         if isinstance(region, Point):
             return self.interpret(
-                Interval(region.value, region.value, region.wildcard, region.wildcard)
+                Bounds(region.value, region.value, region.wildcard, region.wildcard)
             )
-        if isinstance(region, Everything):
-            return Interval()
-        if isinstance(region, Interval):
+        if isinstance(region, AnyValue):
+            return Bounds()
+        if isinstance(region, Bounds):
             if (
                 _static(region.low, region.high)
                 and region.low is not None
@@ -518,7 +417,7 @@ class OrderedField(Field):
             if _static(region.values) and not region.values and not _definitely(region.wildcard, True):
                 return self.unsatisfiable("empty set")
             return region
-        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, Everything)):
+        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, AnyValue)):
             return region
         raise self.not_applicable(region)
 
@@ -526,7 +425,7 @@ class OrderedField(Field):
         self, bound: Relation, entries: t.Sequence[tuple[int, Dimension, Region]]
     ) -> Relation:
         """Rules whose interval coverage is empty once negated values are removed."""
-        positive, negated = _split_entries(entries, (Interval, Members))
+        positive, negated = _split_entries(entries, (Bounds, Members))
         if not positive:
             return self._no_rules(bound)
         regions = _union([self.interval_regions(bound, region, index) for index, region in positive])
@@ -571,7 +470,7 @@ class OrderedField(Field):
         tag = ma.lit(dimension_index).alias(DIMENSION_TAG)
         scope = ma.col(BOUND_SCOPE).alias(SCOPE)
         uuid = ma.col(BOUND_UUID).alias(SOURCE_UUID)
-        if isinstance(region, Interval):
+        if isinstance(region, Bounds):
             low = self._bound(region.low, region.low_wildcard, self.minimum)
             high = self._bound(region.high, region.high_wildcard, self.maximum)
             return bound.select(
@@ -598,7 +497,7 @@ class OrderedField(Field):
 
     def regions(self, bound: Relation, region: Region, dimension_index: int) -> Relation:
         """Standard region relation of one interpreted dimension region."""
-        if isinstance(region, (Interval, Members)):
+        if isinstance(region, (Bounds, Members)):
             return self.interval_regions(bound, region, dimension_index)
         return self.value_regions(bound, region, dimension_index)
 
@@ -683,16 +582,16 @@ class UnorderedField(Field):
         if isinstance(region, Unsatisfiable):
             return region
         if isinstance(region, Point):
-            return Everything() if _definitely(region.wildcard, True) else region
+            return AnyValue() if _definitely(region.wildcard, True) else region
         if isinstance(region, Members):
             if _definitely(region.wildcard, True):
-                return Everything()
+                return AnyValue()
             if _static(region.values) and not region.values:
                 return self.unsatisfiable("empty set")
             return region
-        if isinstance(region, Everything):
+        if isinstance(region, AnyValue):
             return region
-        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, Everything)):
+        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, AnyValue)):
             return region
         raise self.not_applicable(region)
 
@@ -700,7 +599,7 @@ class UnorderedField(Field):
         self, bound: Relation, entries: t.Sequence[tuple[int, Dimension, Region]]
     ) -> Relation:
         """Rules whose positive regions share no named value once negated values are removed."""
-        positive, negated = _split_entries(entries, (Point, Members, Everything))
+        positive, negated = _split_entries(entries, (Point, Members, AnyValue))
         if not positive:
             return self._no_rules(bound)
         regions = _union([self.value_regions(bound, region, index) for index, region in positive])
@@ -749,7 +648,7 @@ class TruthyField(Field):
             if _static(region.value) and region.value not in (-1, 0, 1):
                 raise DecisionTableError(f"outcome must be -1, 0 or 1, not {region.value!r}")
             return region
-        if isinstance(region, Everything):
+        if isinstance(region, AnyValue):
             return Outcome(0)
         raise self.not_applicable(region)
 

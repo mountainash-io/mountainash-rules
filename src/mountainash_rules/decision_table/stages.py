@@ -58,11 +58,10 @@ from mountainash_rules.decision_table.fields import (
     WILDCARD,
     Field,
     OrderedField,
-    Outcome,
     TruthyField,
-    Unsatisfiable,
     is_expression,
 )
+from mountainash_rules.core.lowering import Outcome, Unsatisfiable
 from mountainash_rules.decision_table.folds import fold_contributions
 from mountainash_rules.decision_table.helpers import check_sources
 from mountainash_rules.decision_table.masks import (

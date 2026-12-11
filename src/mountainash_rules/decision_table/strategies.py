@@ -25,10 +25,9 @@ from mountainash_rules.decision_table.fields import (
     concrete_flag,
     required_outcome,
     Field,
-    Region,
     family_for,
-    negation,
 )
+from mountainash_rules.core.lowering import Region, negation
 
 
 @dataclass(frozen=True)
@@ -120,7 +119,7 @@ class Range(Strategy):
         if len(cells) != 2:
             raise DecisionTableError("range takes two rule cells")
         low, high = cells
-        return family.interval(
+        return family.bounds(
             low.value, high.value, low_wildcard=low.wildcard, high_wildcard=high.wildcard
         )
 
@@ -130,7 +129,7 @@ class Min(Strategy):
 
     def lower(self, family, cells, dimension=None):
         cell = self._one(cells)
-        return family.interval(cell.value, None, low_wildcard=cell.wildcard)
+        return family.bounds(cell.value, None, low_wildcard=cell.wildcard)
 
 
 class Max(Strategy):
@@ -138,7 +137,7 @@ class Max(Strategy):
 
     def lower(self, family, cells, dimension=None):
         cell = self._one(cells)
-        return family.interval(None, cell.value, high_wildcard=cell.wildcard)
+        return family.bounds(None, cell.value, high_wildcard=cell.wildcard)
 
 
 class _Pattern(Strategy):
@@ -187,7 +186,7 @@ class Truthy(Strategy):
     def lower(self, family, cells, dimension=None):
         cell = self._one(cells)
         if cell.wildcard is True:
-            return family.everything()
+            return family.any_value()
         return family.outcome(family.map_truthy(cell.value), wildcard=cell.wildcard)
 
 
@@ -199,7 +198,7 @@ class Presence(Strategy):
     def lower(self, family, cells, dimension=None):
         cell = self._one(cells)
         if cell.wildcard is True:
-            return family.everything()
+            return family.any_value()
         return family.outcome(family.map_presence(cell.value), wildcard=cell.wildcard)
 
 

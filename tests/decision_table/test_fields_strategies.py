@@ -8,27 +8,29 @@ from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
 from mountainash_rules.decision_table import strategies
 from mountainash_rules.decision_table.errors import DecisionTableError
-from mountainash_rules.decision_table.fields import (
-    Everything,
-    Interval,
+from mountainash_rules.core.lowering import (
+    AnyValue,
+    Bounds,
     Matches,
     Members,
     Negation,
-    OrderedField,
     Outcome,
     Point,
-    TruthyField,
     Unsatisfiable,
-    UnorderedField,
-    everything,
-    family_for,
-    interval,
+    any_value,
+    bounds,
     matches,
     members,
     negation,
     outcome,
     point,
     unsatisfiable,
+)
+from mountainash_rules.decision_table.fields import (
+    OrderedField,
+    TruthyField,
+    UnorderedField,
+    family_for,
 )
 from mountainash_rules.decision_table.stages import stage_a_boundaries
 from mountainash_rules.decision_table.strategies import Cell, strategy_for
@@ -79,9 +81,9 @@ def dimension(strategy, field, name=None, **kwargs):
 
 def test_region_vocabulary_constructors_build_the_shared_regions():
     assert point(3) == Point(3, False)
-    assert interval(1, 5) == Interval(1, 5, False, False)
-    assert interval(10) == Interval(10, None, False, False)
-    assert everything() == Everything()
+    assert bounds(1, 5) == Bounds(1, 5, False, False)
+    assert bounds(10) == Bounds(10, None, False, False)
+    assert any_value() == AnyValue()
     assert matches("^a", MatchStrategy.REGEX) == Matches("^a", MatchStrategy.REGEX, False)
     assert outcome(-1) == Outcome(-1, False, None)
     assert members(["a", "b"]) == Members(["a", "b"], False)
@@ -96,8 +98,8 @@ def test_region_vocabulary_constructors_build_the_shared_regions():
 def test_every_family_builds_the_same_vocabulary(family_class, field):
     family = family_class(field)
     assert family.point(1) == point(1)
-    assert family.interval(1, 2) == interval(1, 2)
-    assert family.everything() == everything()
+    assert family.bounds(1, 2) == bounds(1, 2)
+    assert family.any_value() == any_value()
     assert family.matches("p") == matches("p")
     assert family.unsatisfiable("x") == unsatisfiable("x")
 
@@ -105,9 +107,9 @@ def test_every_family_builds_the_same_vocabulary(family_class, field):
 def test_ordered_family_interprets_point_interval_and_everything_as_closed_intervals():
     family = OrderedField(TERM)
 
-    assert family.interpret(point(3)) == Interval(3, 3, False, False)
-    assert family.interpret(interval(1, 5)) == Interval(1, 5, False, False)
-    assert family.interpret(everything()) == Interval(None, None)
+    assert family.interpret(point(3)) == Bounds(3, 3, False, False)
+    assert family.interpret(bounds(1, 5)) == Bounds(1, 5, False, False)
+    assert family.interpret(any_value()) == Bounds(None, None)
     assert (family.minimum, family.maximum) == (INT_MIN, INT_MAX)
     with pytest.raises(DecisionTableError):
         family.interpret(matches("p"))
@@ -117,10 +119,10 @@ def test_unordered_family_interprets_point_and_everything_as_named_value_and_wil
     family = UnorderedField(REGION)
 
     assert family.interpret(point("EU")) == point("EU")
-    assert family.interpret(point("*", wildcard=True)) == everything()
-    assert family.interpret(everything()) == everything()
+    assert family.interpret(point("*", wildcard=True)) == any_value()
+    assert family.interpret(any_value()) == any_value()
     assert family.interpret(members(["EU", "US"])) == members(["EU", "US"])
-    for not_applicable in (interval(1, 2), matches("p"), outcome(1)):
+    for not_applicable in (bounds(1, 2), matches("p"), outcome(1)):
         with pytest.raises(DecisionTableError):
             family.interpret(not_applicable)
 
@@ -131,8 +133,8 @@ def test_truthy_family_interprets_patterns_and_outcomes_as_required_ternaries():
 
     assert family.interpret(condition) == Outcome(1, False, condition)
     assert family.interpret(outcome(-1)) == outcome(-1)
-    assert family.interpret(everything()) == outcome(0)
-    for not_applicable in (point("a"), interval(1, 2)):
+    assert family.interpret(any_value()) == outcome(0)
+    for not_applicable in (point("a"), bounds(1, 2)):
         with pytest.raises(DecisionTableError):
             family.interpret(not_applicable)
     with pytest.raises(DecisionTableError):
@@ -142,7 +144,7 @@ def test_truthy_family_interprets_patterns_and_outcomes_as_required_ternaries():
 def test_families_report_structurally_empty_regions_through_the_shared_interface():
     ordered = OrderedField(TERM)
 
-    assert isinstance(ordered.interpret(interval(5, 1)), Unsatisfiable)
+    assert isinstance(ordered.interpret(bounds(5, 1)), Unsatisfiable)
     assert isinstance(ordered.interpret(members([])), Unsatisfiable)
 
 
@@ -225,9 +227,9 @@ LOWERINGS = [
     (strategies.NotEqual, REGION, (Cell("US"),), None, negation(point("US"))),
     (strategies.SetMembership, REGION, (Cell(["EU", "US"]),), None, members(["EU", "US"])),
     (strategies.SetExclusion, REGION, (Cell(["EU", "US"]),), None, negation(members(["EU", "US"]))),
-    (strategies.Range, TERM, (Cell(1), Cell(5)), None, interval(1, 5)),
-    (strategies.Min, TERM, (Cell(10),), None, interval(10, None)),
-    (strategies.Max, TERM, (Cell(5),), None, interval(None, 5)),
+    (strategies.Range, TERM, (Cell(1), Cell(5)), None, bounds(1, 5)),
+    (strategies.Min, TERM, (Cell(10),), None, bounds(10, None)),
+    (strategies.Max, TERM, (Cell(5),), None, bounds(None, 5)),
     (strategies.Regex, REGION, (Cell("^a"),), None, matches("^a", MatchStrategy.REGEX)),
     (strategies.Prefix, REGION, (Cell("ab"),), None, matches("ab", MatchStrategy.PREFIX)),
     (strategies.Suffix, REGION, (Cell("yz"),), None, matches("yz", MatchStrategy.SUFFIX)),
@@ -264,15 +266,15 @@ def test_wildcard_cells_lower_to_everything_for_truthy_and_presence():
         (strategies.Presence, Cell("*", wildcard=True)),
     ):
         dim = dimension(strategy_class.match_strategy, CODE)
-        assert strategy_class().lower(family_for(dim), (cell,), dim) == everything()
+        assert strategy_class().lower(family_for(dim), (cell,), dim) == any_value()
 
 
 def test_range_with_wildcard_endpoints_keeps_them_for_interpretation():
     dim = dimension(MatchStrategy.RANGE, TERM, range_min_field="lo", range_max_field="hi")
     family = family_for(dim)
     region = strategies.Range().lower(family, (Cell(None, wildcard=True), Cell(5)), dim)
-    assert region == Interval(None, 5, True, False)
-    assert strategies.Min().lower(family, (Cell(0, wildcard=True),), dim) == Interval(0, None, True, False)
+    assert region == Bounds(None, 5, True, False)
+    assert strategies.Min().lower(family, (Cell(0, wildcard=True),), dim) == Bounds(0, None, True, False)
 
 
 def test_unmapped_truthy_and_presence_values_are_rejected():
