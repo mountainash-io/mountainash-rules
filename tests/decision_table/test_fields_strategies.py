@@ -6,7 +6,8 @@ import pytest
 
 from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.decision_table import strategies
+from mountainash_rules.core.errors import StrategyError
+from mountainash_rules.core.strategies import map_presence, map_truthy, outcome_field, strategy_for
 from mountainash_rules.decision_table.errors import DecisionTableError
 from mountainash_rules.core.lowering import (
     AnyValue,
@@ -33,7 +34,6 @@ from mountainash_rules.decision_table.fields import (
     family_for,
 )
 from mountainash_rules.decision_table.stages import stage_a_boundaries
-from mountainash_rules.decision_table.strategies import Cell, strategy_for
 
 from tests.decision_table.construction_support import (
     captured_rules,
@@ -178,8 +178,8 @@ def test_family_selection_follows_strategy_and_data_type():
         assert type(family_for(dimension(strategy, field, **kwargs))) is expected
 
 
-def test_table_columns_and_dimensions_are_derived_from_the_family():
-    ordered = OrderedField(TERM).entry_dimension("term")
+def test_table_columns_and_dimensions_are_derived_from_the_definitions():
+    ordered = strategy_for(MatchStrategy.EXACT).entry_dimension(dimension(MatchStrategy.EXACT, TERM))
     assert OrderedField(TERM).entry_columns("term") == ("term__lo", "term__hi")
     assert (ordered.match_strategy, ordered.range_min_field, ordered.range_max_field) == (
         MatchStrategy.RANGE,
@@ -187,112 +187,105 @@ def test_table_columns_and_dimensions_are_derived_from_the_family():
         "term__hi",
     )
 
-    unordered = UnorderedField(REGION)
-    assert unordered.entry_columns("region") == ("region",)
-    assert unordered.entry_dimension("region").match_strategy is MatchStrategy.EXACT
-    negated = unordered.entry_dimension("region_ne", negated=True)
+    unordered = strategy_for(MatchStrategy.EXACT).entry_dimension(dimension(MatchStrategy.EXACT, REGION))
+    assert UnorderedField(REGION).entry_columns("region") == ("region",)
+    assert unordered.match_strategy is MatchStrategy.EXACT
+    negated = strategy_for(MatchStrategy.NOT_EQUAL).entry_dimension(
+        dimension(MatchStrategy.NOT_EQUAL, REGION, name="region_ne")
+    )
     assert (negated.match_strategy, negated.resolved_rule_field) == (
         MatchStrategy.NOT_EQUAL,
         "region_ne",
     )
-    assert unordered.entry_dimension("regions_ne", negated=True, is_set=True).match_strategy is (
-        MatchStrategy.SET_EXCLUSION
+    excluded = strategy_for(MatchStrategy.SET_EXCLUSION).entry_dimension(
+        dimension(MatchStrategy.SET_EXCLUSION, REGION, name="regions_ne")
     )
+    assert excluded.match_strategy is MatchStrategy.SET_EXCLUSION
 
-    truthy = TruthyField(CODE).entry_dimension("code_regex__pattern_0")
+    truthy = strategy_for(MatchStrategy.TRUTHY).entry_dimension(dimension(MatchStrategy.TRUTHY, CODE, name="code_truthy"))
     assert truthy.match_strategy is MatchStrategy.OUTCOME
-    assert truthy.resolved_rule_field == "code_regex__pattern_0"
-    assert truthy.context_field == "code"
+    assert truthy.resolved_rule_field == "code_truthy"
+    assert truthy.context_field == outcome_field("code_truthy")
+    assert strategy_for(MatchStrategy.REGEX).entry_dimension(dimension(MatchStrategy.REGEX, REGION)) is None
 
 
 # ---------------------------------------------------------------------------
-# One class per strategy
+# Column plans of the definitions
 # ---------------------------------------------------------------------------
 
 
-def test_there_is_one_strategy_class_per_match_strategy():
-    assert set(strategies.STRATEGIES) == set(MatchStrategy)
-    assert len({type(strategy) for strategy in strategies.STRATEGIES.values()}) == len(MatchStrategy)
-    for match_strategy, strategy in strategies.STRATEGIES.items():
-        assert strategy.match_strategy is match_strategy
-        assert strategy_for(match_strategy) is strategy
-    assert {s.match_strategy for s in strategies.STRATEGIES.values() if s.negated} == {
-        MatchStrategy.NOT_EQUAL,
-        MatchStrategy.SET_EXCLUSION,
-    }
+def _schema(*columns):
+    return {column: dtype for column, dtype in columns}
 
 
-LOWERINGS = [
-    (strategies.Exact, TERM, (Cell(3),), None, point(3)),
-    (strategies.NotEqual, REGION, (Cell("US"),), None, negation(point("US"))),
-    (strategies.SetMembership, REGION, (Cell(["EU", "US"]),), None, members(["EU", "US"])),
-    (strategies.SetExclusion, REGION, (Cell(["EU", "US"]),), None, negation(members(["EU", "US"]))),
-    (strategies.Range, TERM, (Cell(1), Cell(5)), None, bounds(1, 5)),
-    (strategies.Min, TERM, (Cell(10),), None, bounds(10, None)),
-    (strategies.Max, TERM, (Cell(5),), None, bounds(None, 5)),
-    (strategies.Regex, REGION, (Cell("^a"),), None, matches("^a", MatchStrategy.REGEX)),
-    (strategies.Prefix, REGION, (Cell("ab"),), None, matches("ab", MatchStrategy.PREFIX)),
-    (strategies.Suffix, REGION, (Cell("yz"),), None, matches("yz", MatchStrategy.SUFFIX)),
-    (strategies.Contains, REGION, (Cell("mid"),), None, matches("mid", MatchStrategy.CONTAINS)),
-    (strategies.ContextRegex, REGION, (), "[0-9]+", matches("[0-9]+", MatchStrategy.CONTEXT_REGEX)),
-    (strategies.Truthy, CODE, (Cell("yes"),), None, outcome(1)),
-    (strategies.Truthy, CODE, (Cell("no"),), None, outcome(-1)),
-    (strategies.Presence, REGION, (Cell("IS_NULL"),), None, outcome(1)),
-    (strategies.Presence, REGION, (Cell("IS_NOT_NULL"),), None, outcome(-1)),
-    (strategies.Outcome, TERM, (Cell(-1),), None, outcome(-1)),
+PLANS = [
+    (MatchStrategy.EXACT, TERM, {}, "positive", Point),
+    (MatchStrategy.NOT_EQUAL, REGION, {}, "negation", Negation),
+    (MatchStrategy.SET_MEMBERSHIP, REGION, {}, "positive", Members),
+    (MatchStrategy.SET_EXCLUSION, REGION, {}, "negation", Negation),
+    (MatchStrategy.RANGE, TERM, {}, "positive", Bounds),
+    (MatchStrategy.MIN, TERM, {}, "positive", Bounds),
+    (MatchStrategy.MAX, TERM, {}, "positive", Bounds),
+    (MatchStrategy.REGEX, REGION, {}, "pattern", Matches),
+    (MatchStrategy.PREFIX, REGION, {}, "pattern", Matches),
+    (MatchStrategy.SUFFIX, REGION, {}, "pattern", Matches),
+    (MatchStrategy.CONTAINS, REGION, {}, "pattern", Matches),
+    (MatchStrategy.CONTEXT_REGEX, REGION, {"regex_pattern": "[0-9]+"}, "pattern", Matches),
+    (MatchStrategy.TRUTHY, CODE, {}, "ternary", Outcome),
+    (MatchStrategy.PRESENCE, REGION, {}, "ternary", Outcome),
+    (MatchStrategy.OUTCOME, TERM, {}, "ternary", Outcome),
 ]
 
 
 @pytest.mark.parametrize(
-    ("strategy_class", "field", "cells", "regex", "expected"),
-    LOWERINGS,
-    ids=[f"{case[0].__name__}-{i}" for i, case in enumerate(LOWERINGS)],
+    ("strategy", "field", "kwargs", "kind", "lowered_type"), PLANS, ids=[case[0].value for case in PLANS]
 )
-def test_each_strategy_lowers_a_representative_rule_into_the_shared_vocabulary(
-    strategy_class, field, cells, regex, expected
+def test_each_definition_plans_a_representative_dimension_into_the_shared_vocabulary(
+    strategy, field, kwargs, kind, lowered_type
 ):
-    strategy = strategy_class()
-    kwargs = {"regex_pattern": regex} if regex else {}
-    dim = dimension(strategy.match_strategy, field, **kwargs)
-    family = family_for(dim)
+    import polars as pl
 
-    assert strategy.lower(family, cells, dim) == expected
-    assert strategy_for(strategy.match_strategy).__class__ is strategy_class
+    dim = dimension(strategy, field, **kwargs)
+    dtypes = {"lo": pl.Int64, "hi": pl.Int64}
+    schema = {
+        column: dtypes.get(column, pl.List(pl.Utf8) if strategy in (MatchStrategy.SET_MEMBERSHIP, MatchStrategy.SET_EXCLUSION) else pl.Utf8 if field.data_type is DataType.STR else pl.Int64)
+        for column in strategy_for(strategy).operand_columns(dim)
+    }
+    plan = strategy_for(strategy).column_plan(dim, schema)
 
-
-def test_wildcard_cells_lower_to_everything_for_truthy_and_presence():
-    for strategy_class, cell in (
-        (strategies.Truthy, Cell("*", wildcard=True)),
-        (strategies.Presence, Cell("*", wildcard=True)),
-    ):
-        dim = dimension(strategy_class.match_strategy, CODE)
-        assert strategy_class().lower(family_for(dim), (cell,), dim) == any_value()
-
-
-def test_range_with_wildcard_endpoints_keeps_them_for_interpretation():
-    dim = dimension(MatchStrategy.RANGE, TERM, range_min_field="lo", range_max_field="hi")
-    family = family_for(dim)
-    region = strategies.Range().lower(family, (Cell(None, wildcard=True), Cell(5)), dim)
-    assert region == Bounds(None, 5, True, False)
-    assert strategies.Min().lower(family, (Cell(0, wildcard=True),), dim) == Bounds(0, None, True, False)
+    assert plan.kind == kind and type(plan.lowered) is lowered_type
+    assert plan.ternary is (kind in ("ternary", "pattern"))
+    assert type(family_for(dim)) is (TruthyField if plan.ternary else OrderedField if field is TERM else UnorderedField)
+    if lowered_type is Matches:
+        assert plan.lowered.strategy is strategy
 
 
 def test_unmapped_truthy_and_presence_values_are_rejected():
-    dim = dimension(MatchStrategy.TRUTHY, CODE)
-    with pytest.raises(DecisionTableError):
-        strategies.Truthy().lower(family_for(dim), (Cell("unmapped"),), dim)
-    with pytest.raises(DecisionTableError):
-        strategies.Presence().lower(family_for(dim), (Cell("MAYBE_NULL"),), dim)
+    with pytest.raises(StrategyError):
+        map_truthy(CODE, "unmapped")
+    with pytest.raises(StrategyError):
+        map_presence("MAYBE_NULL")
+    assert map_truthy(CODE, "yes") == 1 and map_presence("IS_NOT_NULL") == -1
 
 
-def test_strategies_reject_a_wrong_number_of_cells():
-    dim = dimension(MatchStrategy.EXACT, TERM)
-    with pytest.raises(DecisionTableError):
-        strategies.Exact().lower(family_for(dim), (), dim)
-    with pytest.raises(DecisionTableError):
-        strategies.Range().lower(family_for(dim), (Cell(1),), dim)
-    with pytest.raises(DecisionTableError):
-        strategies.ContextRegex().lower(family_for(dim), (), None)
+def test_context_regex_without_a_pattern_is_a_strategy_error():
+    dim = dimension(MatchStrategy.CONTEXT_REGEX, REGION, regex_pattern="x").model_copy(update={"regex_pattern": None})
+    with pytest.raises(StrategyError, match="regex_pattern"):
+        strategy_for(MatchStrategy.CONTEXT_REGEX).column_plan(dim, {})
+
+
+def test_a_definition_error_surfaces_as_a_decision_table_error_at_the_stage_boundary(backend_name, monkeypatch):
+    def refuse(self, dim, schema):
+        raise StrategyError("refused by the definition")
+
+    monkeypatch.setattr(type(strategy_for(MatchStrategy.EXACT)), "column_plan", refuse)
+    metadata = DimensionsMetadata(
+        fields=(REGION,),
+        dimensions=(dimension(MatchStrategy.EXACT, REGION),),
+        uuid_column="rule_id",
+    )
+    with pytest.raises(DecisionTableError, match="refused by the definition"):
+        stage_a_boundaries(captured_rules(backend_name, {"rule_id": ["r"], "region": ["EU"]}, metadata))
 
 
 # ---------------------------------------------------------------------------

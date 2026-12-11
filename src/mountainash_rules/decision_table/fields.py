@@ -46,8 +46,7 @@ from mountainash_rules.core.lowering import (
     point,
     unsatisfiable,
 )
-from mountainash_rules.core.numeric import exact_literal, typed_marker_predicate
-from mountainash_rules.core.set_wildcard import set_state
+from mountainash_rules.core.strategies import pattern_dispatch, strategy_for
 from mountainash_rules.core.type_families import type_family
 from mountainash_rules.decision_table.errors import DecisionTableError
 
@@ -61,22 +60,6 @@ REGION_HIGH = "__r_hi"
 CUT = "__cut"
 VALUE = "value"
 WILDCARD = "wildcard"
-
-PATTERN_STRATEGIES = frozenset(
-    {
-        MatchStrategy.REGEX,
-        MatchStrategy.PREFIX,
-        MatchStrategy.SUFFIX,
-        MatchStrategy.CONTAINS,
-        MatchStrategy.CONTEXT_REGEX,
-    }
-)
-TRUTHY_STRATEGIES = PATTERN_STRATEGIES | {
-    MatchStrategy.TRUTHY,
-    MatchStrategy.PRESENCE,
-    MatchStrategy.OUTCOME,
-}
-NEGATION_STRATEGIES = frozenset({MatchStrategy.NOT_EQUAL, MatchStrategy.SET_EXCLUSION})
 
 
 # ---------------------------------------------------------------------------
@@ -235,30 +218,8 @@ class Field(abc.ABC):
 
     # -- rule cells ------------------------------------------------------
 
-    def quantise(self, value: BaseExpressionAPI) -> BaseExpressionAPI:
-        """Canonical authored value (identity unless the family reduces values)."""
-        return value
-
     def literal(self, value: t.Any) -> BaseExpressionAPI:
         return value if is_expression(value) else ma.lit(value)
-
-    def wildcard_flag(self, raw: BaseExpressionAPI, source_dtype: t.Any) -> BaseExpressionAPI:
-        markers = [self.context_field.wildcard] if self.context_field.wildcard_declared else []
-        return typed_marker_predicate(raw, source_dtype, markers)
-
-    def scalar_cell(self, raw: BaseExpressionAPI, source_dtype: t.Any) -> tuple[t.Any, t.Any]:
-        """``(value, wildcard)`` for one scalar rule column."""
-        return self.quantise(raw), self.wildcard_flag(raw, source_dtype)
-
-    def set_cell(
-        self, rel: Relation, dimension: Dimension, column: str
-    ) -> tuple[t.Any, t.Any]:
-        """``(canonical list, wildcard)`` for one list rule column."""
-        wildcard, _malformed, payload = set_state(rel, dimension, column)
-        return self.quantise_list(payload), wildcard
-
-    def quantise_list(self, payload: BaseExpressionAPI) -> BaseExpressionAPI:
-        return payload
 
     # -- discrete value plans (shared by every family) -------------------
 
@@ -383,9 +344,6 @@ class OrderedField(Field):
     def quantise(self, value: BaseExpressionAPI) -> BaseExpressionAPI:
         """Canonical authored value: DECIMAL at declared scale, DATETIME at its unit."""
         return type_family(self.context_field.data_type).quantise(self.context_field, value)
-
-    def quantise_list(self, payload: BaseExpressionAPI) -> BaseExpressionAPI:
-        return type_family(self.context_field.data_type).quantise_list(self.context_field, payload)
 
     def shift(self, value: BaseExpressionAPI, direction: int) -> BaseExpressionAPI:
         """Successor (``+1``) or predecessor (``-1``) of an expression, one declared step."""
@@ -540,28 +498,6 @@ class OrderedField(Field):
     def entry_columns(self, name: str) -> tuple[str, str]:
         return f"{name}__lo", f"{name}__hi"
 
-    def entry_dimension(self, name: str, *, negated: bool = False, is_set: bool = False) -> Dimension:
-        if negated:
-            return _negation_dimension(self.context_field, name, is_set)
-        low, high = self.entry_columns(name)
-        return Dimension(
-            dimension_name=name,
-            context_field=self.context_field.name,
-            match_strategy=MatchStrategy.RANGE,
-            range_min_field=low,
-            range_max_field=high,
-        )
-
-
-def _negation_dimension(context_field: ContextField, name: str, is_set: bool) -> Dimension:
-    """Engine dimension reading a negation column: its authored value or the field wildcard."""
-    return Dimension(
-        dimension_name=name,
-        context_field=context_field.name,
-        rule_field=name,
-        match_strategy=MatchStrategy.SET_EXCLUSION if is_set else MatchStrategy.NOT_EQUAL,
-    )
-
 
 # ---------------------------------------------------------------------------
 # UnorderedField
@@ -616,16 +552,6 @@ class UnorderedField(Field):
     def entry_columns(self, name: str) -> tuple[str]:
         return (name,)
 
-    def entry_dimension(self, name: str, *, negated: bool = False, is_set: bool = False) -> Dimension:
-        if negated:
-            return _negation_dimension(self.context_field, name, is_set)
-        return Dimension(
-            dimension_name=name,
-            context_field=self.context_field.name,
-            rule_field=name,
-            match_strategy=MatchStrategy.EXACT,
-        )
-
 
 # ---------------------------------------------------------------------------
 # TruthyField
@@ -656,9 +582,9 @@ class TruthyField(Field):
         self, bound: Relation, entries: t.Sequence[tuple[int, Dimension, Region]]
     ) -> Relation:
         """Rules whose conflicting required outcomes (same strategy, one field) cannot both hold."""
-        by_strategy: dict[MatchStrategy, list[BaseExpressionAPI]] = {}
+        by_strategy: dict[t.Any, list[BaseExpressionAPI]] = {}
         for _, dimension, region in entries:
-            if dimension.match_strategy in (MatchStrategy.TRUTHY, MatchStrategy.PRESENCE, MatchStrategy.OUTCOME):
+            if strategy_for(dimension.match_strategy).stores_outcome:
                 by_strategy.setdefault(dimension.match_strategy, []).append(required_outcome(region))
         conflict = ma.lit(False)
         for outcomes in by_strategy.values():
@@ -669,90 +595,25 @@ class TruthyField(Field):
             return self._no_rules(bound)
         return self._rules(bound.filter(conflict.fill_null(False)))
 
-    def map_truthy(self, value: t.Any) -> t.Any:
-        """Rule value to its declared outcome through the field's truthy mapping."""
-        mapping = self.context_field.truthy
-        if not is_expression(value):
-            try:
-                return mapping[value]
-            except KeyError:
-                raise DecisionTableError(f"{value!r} has no truthy mapping on {self.name!r}") from None
-        result = ma.lit(0)
-        for mapped, mapped_outcome in mapping.items():
-            if mapped is None:
-                continue
-            result = ma.when(value.eq(exact_literal(mapped)).fill_null(False)).then(mapped_outcome).otherwise(result)
-        return result
-
-    def map_presence(self, value: t.Any) -> t.Any:
-        """``IS_NULL`` to 1, ``IS_NOT_NULL`` to -1; the wildcard is handled by the caller."""
-        if not is_expression(value):
-            try:
-                return {"IS_NULL": 1, "IS_NOT_NULL": -1}[value]
-            except KeyError:
-                raise DecisionTableError(f"{value!r} is not IS_NULL or IS_NOT_NULL") from None
-        return (
-            ma.when(value.eq("IS_NULL"))
-            .then(1)
-            .when(value.eq("IS_NOT_NULL"))
-            .then(-1)
-            .otherwise(0)
-        )
-
-    @staticmethod
-    def pattern_match(strategy: t.Any, value: BaseExpressionAPI, pattern: t.Any) -> BaseExpressionAPI:
-        """Whether ``value`` satisfies a pattern: the one operation used for context patterns.
-
-        ``strategy`` is a ``MatchStrategy`` or, for per-row conditions, an expression of
-        strategy names (``pattern_conditions.strategy``).
-        """
-        if is_expression(strategy):
-            return (
-                ma.when(strategy.eq(MatchStrategy.PREFIX.value))
-                .then(value.str.starts_with(pattern))
-                .when(strategy.eq(MatchStrategy.SUFFIX.value))
-                .then(value.str.ends_with(pattern))
-                .when(strategy.eq(MatchStrategy.CONTAINS.value))
-                .then(value.str.contains(pattern))
-                .otherwise(value.str.regex_contains(pattern))
-            )
-        if strategy is MatchStrategy.PREFIX:
-            return value.str.starts_with(pattern)
-        if strategy is MatchStrategy.SUFFIX:
-            return value.str.ends_with(pattern)
-        if strategy is MatchStrategy.CONTAINS:
-            return value.str.contains(pattern)
-        if strategy in (MatchStrategy.REGEX, MatchStrategy.CONTEXT_REGEX):
-            return value.str.regex_contains(pattern)
-        raise DecisionTableError(f"{strategy!r} is not a pattern strategy")
-
     @classmethod
-    def classify(cls, strategy: t.Any, value: BaseExpressionAPI, pattern: t.Any) -> BaseExpressionAPI:
-        """Ternary outcome of a concrete value: 1 on a match, -1 otherwise, 0 when missing."""
+    def classify(cls, strategy: BaseExpressionAPI, value: BaseExpressionAPI, pattern: t.Any) -> BaseExpressionAPI:
+        """Ternary outcome of a concrete value: 1 on a match, -1 otherwise, 0 when missing.
+
+        ``strategy`` is an expression of strategy names (``pattern_conditions.strategy``).
+        """
         return (
             ma.when(value.is_null())
             .then(0)
-            .when(cls.pattern_match(strategy, value, pattern))
+            .when(pattern_dispatch(value, strategy, pattern))
             .then(1)
             .otherwise(-1)
         )
-
-    def scalar_cell(self, raw: BaseExpressionAPI, source_dtype: t.Any) -> tuple[t.Any, t.Any]:
-        return raw, self.wildcard_flag(raw, source_dtype)
 
     def regions(self, bound: Relation, region: Region, dimension_index: int) -> Relation:
         return self.value_regions(bound, region, dimension_index)
 
     def entry_columns(self, name: str) -> tuple[str]:
         return (name,)
-
-    def entry_dimension(self, name: str) -> Dimension:
-        return Dimension(
-            dimension_name=name,
-            context_field=self.context_field.name,
-            rule_field=name,
-            match_strategy=MatchStrategy.OUTCOME,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -761,8 +622,8 @@ class TruthyField(Field):
 
 
 def family_for(dimension: Dimension) -> Field:
-    """The field family a dimension's strategy is interpreted by."""
-    if dimension.match_strategy in TRUTHY_STRATEGIES:
+    """The field family a dimension's plan kind is interpreted by."""
+    if strategy_for(dimension.match_strategy).plan_kind in ("ternary", "pattern"):
         return TruthyField(dimension.field)
     if type_family(dimension.field.data_type).is_ordered:
         return OrderedField(dimension.field)

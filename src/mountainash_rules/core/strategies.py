@@ -54,6 +54,16 @@ def outcome_field(column: str) -> str:
     return f"{OUTCOME_FIELD_PREFIX}{column}"
 
 
+def outcome_dimension(column: str, context_field: str) -> Dimension:
+    """The engine dimension reading the stored int8 outcome ``column`` against ``context_field``."""
+    return Dimension(
+        dimension_name=column,
+        context_field=context_field,
+        rule_field=column,
+        match_strategy=MatchStrategy.OUTCOME,
+    )
+
+
 def rule_binding_names(dim: Dimension, endpoint: str | None = None) -> tuple[str, str]:
     """Names of the bound rule value and wildcard-state columns of a dimension (endpoint)."""
     name = dim.dimension_name
@@ -239,6 +249,8 @@ class StrategyDefinition:
     is_set: t.ClassVar[bool] = False
     #: the source dimension is stored as an authored int8 outcome column (PRESENCE, TRUTHY, OUTCOME)
     stores_outcome: t.ClassVar[bool] = False
+    #: its ternary tests the context's nullness (a required null conflicts with any concrete condition)
+    tests_nullness: t.ClassVar[bool] = False
     #: application binds a context column for it (typed value, null origin)
     binds_context: t.ClassVar[bool] = False
     #: pattern strategies: kind registered with ``regions`` and the Python test used for it
@@ -348,13 +360,7 @@ class StrategyDefinition:
     def entry_dimension(self, dim: Dimension) -> Dimension | None:
         """The engine dimension reading the stored column this source dimension owns (``None``: none)."""
         if self.stores_outcome:
-            column = dim.dimension_name
-            return Dimension(
-                dimension_name=column,
-                context_field=outcome_field(column),
-                rule_field=column,
-                match_strategy=MatchStrategy.OUTCOME,
-            )
+            return outcome_dimension(dim.dimension_name, outcome_field(dim.dimension_name))
         if self.plan_kind == "positive":
             if type_family(dim.data_type).is_ordered:
                 return Dimension(
@@ -633,6 +639,7 @@ class Presence(_Ternary):
     """``IS_NULL`` requires an absent value, ``IS_NOT_NULL`` a present one."""
 
     name = MatchStrategy.PRESENCE
+    tests_nullness = True
 
     def operand_shape(self, dim):
         return "text"

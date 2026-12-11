@@ -12,8 +12,9 @@ from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
 from mountainash_rules.core.numeric import exact_literal, typed_marker_predicate
 from mountainash_rules.core.type_families import type_family
-from mountainash_rules.decision_table.fields import BOUND_SCOPE, BOUND_UUID, SOURCE_UUID, family_for
-from mountainash_rules.decision_table.strategies import strategy_for, unsatisfiable_rules
+from mountainash_rules.core.strategies import strategy_for
+from mountainash_rules.decision_table.fields import BOUND_SCOPE, BOUND_UUID, SOURCE_UUID
+from mountainash_rules.decision_table.strategies import unsatisfiable_rules
 
 
 @dataclass(frozen=True, order=True)
@@ -444,14 +445,8 @@ def _relation_value_findings(
             if finding:
                 errors.append(finding)
         if dim.match_strategy is MatchStrategy.TRUTHY:
-            dtype = relation.collect_schema(allow_execution=False)[field]
-            if _schema_type_compatible(dtype, dim.field, False):
-                cell = strategy_for(dim.match_strategy).cells(family_for(dim), relation, dim)[0]
-                mapped = [key for key in dim.field.truthy if key is not None]
-                unmapped = ~cell.wildcard & cell.value.is_not_null()
-                if mapped:
-                    unmapped = unmapped & ~cell.value.is_in(mapped)
-                finding = _relation_finding(relation, unmapped.fill_null(False), "unmapped_truthy_value", f"{field!r} is not mapped", uuid_column)
+            for check in strategy_for(dim.match_strategy).checks(dim, relation.collect_schema(allow_execution=False)):
+                finding = _relation_finding(relation, check.invalid_expr, check.kind, check.detail, uuid_column)
                 if finding:
                     errors.append(finding)
 
