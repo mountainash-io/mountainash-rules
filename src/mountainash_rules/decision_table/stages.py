@@ -44,25 +44,24 @@ from dataclasses import dataclass
 import mountainash.expressions as ma
 from mountainash.relations import Relation, concat
 
-from mountainash_rules.core.constants import MatchStrategy
 from mountainash_rules.core.dimension import Dimension
 from mountainash_rules.decision_table.errors import DecisionTableError
 from mountainash_rules.decision_table.fields import (
     BOUND_SCOPE,
     BOUND_UUID,
-    NEGATION_STRATEGIES,
-    PATTERN_STRATEGIES,
     SCOPE,
     SOURCE_UUID,
     VALUE,
     WILDCARD,
     Field,
     OrderedField,
-    Outcome,
     TruthyField,
-    Unsatisfiable,
+    family_for,
     is_expression,
 )
+from mountainash_rules.core.lowering import Outcome, Unsatisfiable
+from mountainash_rules.core.errors import StrategyError
+from mountainash_rules.core.strategies import PlanSpec, outcome_dimension, strategy_for
 from mountainash_rules.decision_table.folds import fold_contributions
 from mountainash_rules.decision_table.helpers import check_sources
 from mountainash_rules.decision_table.masks import (
@@ -77,17 +76,7 @@ from mountainash_rules.decision_table.masks import (
     word_tuple_ids,
 )
 from mountainash_rules.decision_table.prevalidate import ValidatedRules
-from mountainash_rules.decision_table.strategies import strategy_for
 
-POSITIVE_STRATEGIES = frozenset(
-    {
-        MatchStrategy.EXACT,
-        MatchStrategy.SET_MEMBERSHIP,
-        MatchStrategy.RANGE,
-        MatchStrategy.MIN,
-        MatchStrategy.MAX,
-    }
-)
 ENTRY_ID = "entry_id"
 RESERVED_COLUMNS = frozenset({SCOPE, SOURCE_UUID, ENTRY_ID, ENTRY_SOURCES_ID})
 PATTERN_CONDITION_COLUMNS = ("column", "context_field", "strategy", "pattern")
@@ -126,10 +115,9 @@ class ColumnPlan:
 
     def entry_dimension(self) -> Dimension:
         """The engine dimension that reads this plan's table columns."""
-        if self.role == "negation":
-            is_set = self.dimensions[0].match_strategy is MatchStrategy.SET_EXCLUSION
-            return self.family.entry_dimension(self.name, negated=True, is_set=is_set)
-        return self.family.entry_dimension(self.name)
+        if self.role == "outcome":
+            return outcome_dimension(self.name, self.family.name)
+        return strategy_for(self.dimensions[0].match_strategy).entry_dimension(self.dimensions[0])
 
 
 @dataclass(frozen=True)
@@ -223,10 +211,17 @@ def _bound_rules(validated: ValidatedRules) -> Relation:
     )
 
 
-def _dimension_region(bound: Relation, dimension: Dimension):
-    strategy = strategy_for(dimension.match_strategy)
-    family = strategy.family(dimension)
-    region = family.interpret(strategy.lower(family, strategy.cells(family, bound, dimension), dimension))
+def _plan_spec(dimension: Dimension, schema: t.Mapping[str, t.Any]) -> PlanSpec:
+    """The dimension's column plan; a definition's ``StrategyError`` is the table's ``DecisionTableError``."""
+    try:
+        return strategy_for(dimension.match_strategy).column_plan(dimension, schema)
+    except StrategyError as exc:
+        raise DecisionTableError(str(exc)) from exc
+
+
+def _dimension_region(spec: PlanSpec, dimension: Dimension):
+    family = family_for(dimension)
+    region = family.interpret(spec.lowered)
     if isinstance(region, Unsatisfiable):
         raise DecisionTableError(f"{dimension.dimension_name!r}: {region.reason}")
     return family, region
@@ -265,10 +260,12 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
     bound = _bound_rules(validated)
 
     # Group positive dimensions by field, preserving first appearance in the metadata.
+    schema = bound.collect_schema(allow_execution=False)
+    specs = {index: _plan_spec(dimension, schema) for index, dimension in enumerate(metadata.dimensions)}
     layout: list[tuple[str, t.Any]] = []
     positive: dict[str, list[tuple[int, Dimension]]] = {}
     for index, dimension in enumerate(metadata.dimensions):
-        if dimension.match_strategy in POSITIVE_STRATEGIES:
+        if specs[index].kind == "positive":
             if dimension.context_field not in positive:
                 positive[dimension.context_field] = []
                 layout.append(("positive", dimension.context_field))
@@ -292,7 +289,7 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
             parts = []
             family = None
             for index, dimension in dims:
-                family, region = _dimension_region(bound, dimension)
+                family, region = _dimension_region(specs[index], dimension)
                 parts.append(family.regions(bound, region, index))
             ordered = isinstance(family, OrderedField)
             columns = family.entry_columns(payload)
@@ -304,14 +301,14 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
             continue
 
         index, dimension = payload
-        family, region = _dimension_region(bound, dimension)
-        if dimension.match_strategy in NEGATION_STRATEGIES:
+        family, region = _dimension_region(specs[index], dimension)
+        if specs[index].kind == "negation":
             add(
                 ColumnPlan(dimension.dimension_name, "value", "negation", family, (dimension,),
                            (dimension.dimension_name,)),
                 [family.regions(bound, region, index)],
             )
-        elif dimension.match_strategy in PATTERN_STRATEGIES:
+        elif specs[index].kind == "pattern":
             condition = region.condition
             if not is_expression(condition.pattern):
                 name = dimension.dimension_name
@@ -349,7 +346,7 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
                     ma.col(pattern).alias("pattern"),
                 )
             )
-        else:  # TRUTHY, PRESENCE, OUTCOME
+        else:  # ternary
             add(
                 ColumnPlan(dimension.dimension_name, "value", "outcome", family, (dimension,),
                            (dimension.dimension_name,)),

@@ -1,0 +1,45 @@
+{
+  "build_id": "f382cff07be721c87aa3f68a050e668f5d23108ee6f3a9c7370bb7fffb1ec937",
+  "files": [
+    {
+      "name": "entries.parquet",
+      "sha256": "aafb54cf9a07d49bc41b3ec162e3dcb7d1b3858f2a052763a0948106ac9a5fb4",
+      "size": 1647
+    },
+    {
+      "name": "entry_sources.parquet",
+      "sha256": "82d564a4cca6fb51a89131580b4726115c88965dc86fd3a9d3ceb89efc46ca0c",
+      "size": 1020
+    },
+    {
+      "name": "pattern_conditions.parquet",
+      "sha256": "3b5446bbb811c4dfff3e29d4d23c967ff1670f2b9332d29fd2894aa809dafbdb",
+      "size": 785
+    },
+    {
+      "name": "ruleset.parquet",
+      "sha256": "53ca940c25b6262134c20ae7e62b7b5d2cf3e20f3d29f03a71d697854732f123",
+      "size": 725
+    },
+    {
+      "name": "fields.parquet",
+      "sha256": "113e06a2320bbd6c55dd329636f8b9d7587cafee5c7885a765d3773cc3aa7577",
+      "size": 2071
+    },
+    {
+      "name": "dimensions.parquet",
+      "sha256": "e3a352a3b3eb7a3a7aefeb69cecdec651a0a025e3307d833a0e9f2f7f80f728f",
+      "size": 1815
+    },
+    {
+      "name": "outputs.parquet",
+      "sha256": "4c38e2b4875ddd1d167fd238b4581b3c610bd5de9e5cd4c79617c8c512aab22f",
+      "size": 2177
+    },
+    {
+      "name": "truthy.parquet",
+      "sha256": "87dc33361b080efb1d66704540cf014792a9f05cc0635eef8b2748dc72b59639",
+      "size": 1023
+    }
+  ]
+}

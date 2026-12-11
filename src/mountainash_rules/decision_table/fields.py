@@ -1,10 +1,9 @@
-"""Field families and the shared region vocabulary for DecisionTable construction.
+"""Field families for DecisionTable construction.
 
-A *region* is the semantic description of what one rule cell covers on one
-field: ``point``, ``interval``, ``everything``, ``matches`` or ``outcome`` (plus
-``members`` for a union of points and ``negation`` for the negated forms that
-live in their own table column).  Strategies (``strategies.py``) lower a rule
-cell into a region; a *field family* interprets that region:
+Strategy definitions (``mountainash_rules.core.strategies``) lower a rule cell into
+a ``core.lowering`` region (``point``, ``bounds``, ``any_value``, ``matches`` or
+``outcome``, plus ``members`` and ``negation``); a *field family* interprets that
+region:
 
 * ``OrderedField`` (INT, DECIMAL, DATE, DATETIME) cuts the field into closed
   intervals; equality is a one-point interval.
@@ -22,7 +21,6 @@ from __future__ import annotations
 
 import abc
 import typing as t
-from dataclasses import dataclass
 
 import mountainash.expressions as ma
 from mountainash.expressions import BaseExpressionAPI
@@ -30,8 +28,25 @@ from mountainash.relations import Relation, concat
 
 from mountainash_rules.core.constants import MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension
-from mountainash_rules.core.numeric import exact_literal, typed_marker_predicate
-from mountainash_rules.core.set_wildcard import set_state
+from mountainash_rules.core.lowering import (
+    AnyValue,
+    Bounds,
+    Matches,
+    Members,
+    Negation,
+    Outcome,
+    Point,
+    Region,
+    Unsatisfiable,
+    any_value,
+    bounds,
+    matches,
+    members,
+    outcome,
+    point,
+    unsatisfiable,
+)
+from mountainash_rules.core.strategies import pattern_dispatch, strategy_for
 from mountainash_rules.core.type_families import type_family
 from mountainash_rules.decision_table.errors import DecisionTableError
 
@@ -45,139 +60,6 @@ REGION_HIGH = "__r_hi"
 CUT = "__cut"
 VALUE = "value"
 WILDCARD = "wildcard"
-
-PATTERN_STRATEGIES = frozenset(
-    {
-        MatchStrategy.REGEX,
-        MatchStrategy.PREFIX,
-        MatchStrategy.SUFFIX,
-        MatchStrategy.CONTAINS,
-        MatchStrategy.CONTEXT_REGEX,
-    }
-)
-TRUTHY_STRATEGIES = PATTERN_STRATEGIES | {
-    MatchStrategy.TRUTHY,
-    MatchStrategy.PRESENCE,
-    MatchStrategy.OUTCOME,
-}
-NEGATION_STRATEGIES = frozenset({MatchStrategy.NOT_EQUAL, MatchStrategy.SET_EXCLUSION})
-
-
-# ---------------------------------------------------------------------------
-# Region vocabulary
-# ---------------------------------------------------------------------------
-
-
-class Region:
-    """Base class of the semantic region vocabulary."""
-
-
-@dataclass(frozen=True)
-class Point(Region):
-    """One value: an ordered one-point interval or an unordered named value."""
-
-    value: t.Any
-    wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Interval(Region):
-    """Closed interval; an endpoint of ``None`` is unbounded (the type bound)."""
-
-    low: t.Any = None
-    high: t.Any = None
-    low_wildcard: t.Any = False
-    high_wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Members(Region):
-    """Union of point matches over a set of values."""
-
-    values: t.Any
-    wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Everything(Region):
-    """No constraint: every piece, or ternary unknown for a truthy condition."""
-
-
-@dataclass(frozen=True)
-class Matches(Region):
-    """A pattern condition: outcome 1 on a match, -1 otherwise, 0 when unknown."""
-
-    pattern: t.Any
-    strategy: MatchStrategy | None = None
-    wildcard: t.Any = False
-
-
-@dataclass(frozen=True)
-class Outcome(Region):
-    """A required ternary outcome.  ``condition`` records the pattern it derives from."""
-
-    value: t.Any
-    wildcard: t.Any = False
-    condition: Matches | None = None
-
-
-@dataclass(frozen=True)
-class Negation(Region):
-    """Negated match, stored in its own table column carrying the authored value."""
-
-    region: Region
-
-
-@dataclass(frozen=True)
-class Unsatisfiable(Region):
-    """Structurally empty coverage or conditions."""
-
-    reason: str
-    kind: t.ClassVar[str] = "unsatisfiable_rule"
-
-
-def point(value: t.Any, *, wildcard: t.Any = False) -> Point:
-    return Point(value, wildcard)
-
-
-def interval(
-    low: t.Any = None,
-    high: t.Any = None,
-    *,
-    low_wildcard: t.Any = False,
-    high_wildcard: t.Any = False,
-) -> Interval:
-    return Interval(low, high, low_wildcard, high_wildcard)
-
-
-def members(values: t.Any, *, wildcard: t.Any = False) -> Members:
-    return Members(values, wildcard)
-
-
-def everything() -> Everything:
-    return Everything()
-
-
-def matches(
-    pattern: t.Any,
-    strategy: MatchStrategy | None = None,
-    *,
-    wildcard: t.Any = False,
-) -> Matches:
-    return Matches(pattern, strategy, wildcard)
-
-
-def outcome(value: t.Any, *, wildcard: t.Any = False) -> Outcome:
-    return Outcome(value, wildcard)
-
-
-def negation(region: Region) -> Negation:
-    return Negation(region)
-
-
-def unsatisfiable(reason: str) -> Unsatisfiable:
-    """The named interface prevalidation and construction share for empty coverage."""
-    return Unsatisfiable(reason)
 
 
 # ---------------------------------------------------------------------------
@@ -249,7 +131,7 @@ def concrete_flag(region: Region) -> BaseExpressionAPI:
     """True where an interpreted region constrains the field (is not the field's wildcard)."""
     if isinstance(region, Negation):
         return concrete_flag(region.region)
-    if isinstance(region, Interval):
+    if isinstance(region, Bounds):
         low = ma.lit(False) if region.low is None else ~_flag(region.low_wildcard)
         high = ma.lit(False) if region.high is None else ~_flag(region.high_wildcard)
         return low | high
@@ -276,14 +158,14 @@ class Field(abc.ABC):
     def point(self, value: t.Any, *, wildcard: t.Any = False) -> Point:
         return point(value, wildcard=wildcard)
 
-    def interval(self, low: t.Any = None, high: t.Any = None, **kwargs: t.Any) -> Interval:
-        return interval(low, high, **kwargs)
+    def bounds(self, low: t.Any = None, high: t.Any = None, **kwargs: t.Any) -> Bounds:
+        return bounds(low, high, **kwargs)
 
     def members(self, values: t.Any, *, wildcard: t.Any = False) -> Members:
         return members(values, wildcard=wildcard)
 
-    def everything(self) -> Everything:
-        return everything()
+    def any_value(self) -> AnyValue:
+        return any_value()
 
     def matches(
         self,
@@ -336,30 +218,8 @@ class Field(abc.ABC):
 
     # -- rule cells ------------------------------------------------------
 
-    def quantise(self, value: BaseExpressionAPI) -> BaseExpressionAPI:
-        """Canonical authored value (identity unless the family reduces values)."""
-        return value
-
     def literal(self, value: t.Any) -> BaseExpressionAPI:
         return value if is_expression(value) else ma.lit(value)
-
-    def wildcard_flag(self, raw: BaseExpressionAPI, source_dtype: t.Any) -> BaseExpressionAPI:
-        markers = [self.context_field.wildcard] if self.context_field.wildcard_declared else []
-        return typed_marker_predicate(raw, source_dtype, markers)
-
-    def scalar_cell(self, raw: BaseExpressionAPI, source_dtype: t.Any) -> tuple[t.Any, t.Any]:
-        """``(value, wildcard)`` for one scalar rule column."""
-        return self.quantise(raw), self.wildcard_flag(raw, source_dtype)
-
-    def set_cell(
-        self, rel: Relation, dimension: Dimension, column: str
-    ) -> tuple[t.Any, t.Any]:
-        """``(canonical list, wildcard)`` for one list rule column."""
-        wildcard, _malformed, payload = set_state(rel, dimension, column)
-        return self.quantise_list(payload), wildcard
-
-    def quantise_list(self, payload: BaseExpressionAPI) -> BaseExpressionAPI:
-        return payload
 
     # -- discrete value plans (shared by every family) -------------------
 
@@ -385,7 +245,7 @@ class Field(abc.ABC):
             return bound.select(
                 scope, uuid, tag, self.literal(region.value).alias(VALUE), _flag(region.wildcard).alias(WILDCARD)
             )
-        if isinstance(region, Everything):
+        if isinstance(region, AnyValue):
             typed_null = ma.lit(None).cast(self.context_field.value_dtype)
             return bound.select(scope, uuid, tag, typed_null.alias(VALUE), ma.lit(True).alias(WILDCARD))
         if isinstance(region, Members):
@@ -485,9 +345,6 @@ class OrderedField(Field):
         """Canonical authored value: DECIMAL at declared scale, DATETIME at its unit."""
         return type_family(self.context_field.data_type).quantise(self.context_field, value)
 
-    def quantise_list(self, payload: BaseExpressionAPI) -> BaseExpressionAPI:
-        return type_family(self.context_field.data_type).quantise_list(self.context_field, payload)
-
     def shift(self, value: BaseExpressionAPI, direction: int) -> BaseExpressionAPI:
         """Successor (``+1``) or predecessor (``-1``) of an expression, one declared step."""
         return type_family(self.context_field.data_type).shift(self.context_field, value, direction)
@@ -499,11 +356,11 @@ class OrderedField(Field):
             return region
         if isinstance(region, Point):
             return self.interpret(
-                Interval(region.value, region.value, region.wildcard, region.wildcard)
+                Bounds(region.value, region.value, region.wildcard, region.wildcard)
             )
-        if isinstance(region, Everything):
-            return Interval()
-        if isinstance(region, Interval):
+        if isinstance(region, AnyValue):
+            return Bounds()
+        if isinstance(region, Bounds):
             if (
                 _static(region.low, region.high)
                 and region.low is not None
@@ -518,7 +375,7 @@ class OrderedField(Field):
             if _static(region.values) and not region.values and not _definitely(region.wildcard, True):
                 return self.unsatisfiable("empty set")
             return region
-        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, Everything)):
+        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, AnyValue)):
             return region
         raise self.not_applicable(region)
 
@@ -526,7 +383,7 @@ class OrderedField(Field):
         self, bound: Relation, entries: t.Sequence[tuple[int, Dimension, Region]]
     ) -> Relation:
         """Rules whose interval coverage is empty once negated values are removed."""
-        positive, negated = _split_entries(entries, (Interval, Members))
+        positive, negated = _split_entries(entries, (Bounds, Members))
         if not positive:
             return self._no_rules(bound)
         regions = _union([self.interval_regions(bound, region, index) for index, region in positive])
@@ -571,7 +428,7 @@ class OrderedField(Field):
         tag = ma.lit(dimension_index).alias(DIMENSION_TAG)
         scope = ma.col(BOUND_SCOPE).alias(SCOPE)
         uuid = ma.col(BOUND_UUID).alias(SOURCE_UUID)
-        if isinstance(region, Interval):
+        if isinstance(region, Bounds):
             low = self._bound(region.low, region.low_wildcard, self.minimum)
             high = self._bound(region.high, region.high_wildcard, self.maximum)
             return bound.select(
@@ -598,7 +455,7 @@ class OrderedField(Field):
 
     def regions(self, bound: Relation, region: Region, dimension_index: int) -> Relation:
         """Standard region relation of one interpreted dimension region."""
-        if isinstance(region, (Interval, Members)):
+        if isinstance(region, (Bounds, Members)):
             return self.interval_regions(bound, region, dimension_index)
         return self.value_regions(bound, region, dimension_index)
 
@@ -641,28 +498,6 @@ class OrderedField(Field):
     def entry_columns(self, name: str) -> tuple[str, str]:
         return f"{name}__lo", f"{name}__hi"
 
-    def entry_dimension(self, name: str, *, negated: bool = False, is_set: bool = False) -> Dimension:
-        if negated:
-            return _negation_dimension(self.context_field, name, is_set)
-        low, high = self.entry_columns(name)
-        return Dimension(
-            dimension_name=name,
-            context_field=self.context_field.name,
-            match_strategy=MatchStrategy.RANGE,
-            range_min_field=low,
-            range_max_field=high,
-        )
-
-
-def _negation_dimension(context_field: ContextField, name: str, is_set: bool) -> Dimension:
-    """Engine dimension reading a negation column: its authored value or the field wildcard."""
-    return Dimension(
-        dimension_name=name,
-        context_field=context_field.name,
-        rule_field=name,
-        match_strategy=MatchStrategy.SET_EXCLUSION if is_set else MatchStrategy.NOT_EQUAL,
-    )
-
 
 # ---------------------------------------------------------------------------
 # UnorderedField
@@ -683,16 +518,16 @@ class UnorderedField(Field):
         if isinstance(region, Unsatisfiable):
             return region
         if isinstance(region, Point):
-            return Everything() if _definitely(region.wildcard, True) else region
+            return AnyValue() if _definitely(region.wildcard, True) else region
         if isinstance(region, Members):
             if _definitely(region.wildcard, True):
-                return Everything()
+                return AnyValue()
             if _static(region.values) and not region.values:
                 return self.unsatisfiable("empty set")
             return region
-        if isinstance(region, Everything):
+        if isinstance(region, AnyValue):
             return region
-        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, Everything)):
+        if isinstance(region, Negation) and isinstance(region.region, (Point, Members, AnyValue)):
             return region
         raise self.not_applicable(region)
 
@@ -700,7 +535,7 @@ class UnorderedField(Field):
         self, bound: Relation, entries: t.Sequence[tuple[int, Dimension, Region]]
     ) -> Relation:
         """Rules whose positive regions share no named value once negated values are removed."""
-        positive, negated = _split_entries(entries, (Point, Members, Everything))
+        positive, negated = _split_entries(entries, (Point, Members, AnyValue))
         if not positive:
             return self._no_rules(bound)
         regions = _union([self.value_regions(bound, region, index) for index, region in positive])
@@ -716,16 +551,6 @@ class UnorderedField(Field):
 
     def entry_columns(self, name: str) -> tuple[str]:
         return (name,)
-
-    def entry_dimension(self, name: str, *, negated: bool = False, is_set: bool = False) -> Dimension:
-        if negated:
-            return _negation_dimension(self.context_field, name, is_set)
-        return Dimension(
-            dimension_name=name,
-            context_field=self.context_field.name,
-            rule_field=name,
-            match_strategy=MatchStrategy.EXACT,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -749,7 +574,7 @@ class TruthyField(Field):
             if _static(region.value) and region.value not in (-1, 0, 1):
                 raise DecisionTableError(f"outcome must be -1, 0 or 1, not {region.value!r}")
             return region
-        if isinstance(region, Everything):
+        if isinstance(region, AnyValue):
             return Outcome(0)
         raise self.not_applicable(region)
 
@@ -757,9 +582,9 @@ class TruthyField(Field):
         self, bound: Relation, entries: t.Sequence[tuple[int, Dimension, Region]]
     ) -> Relation:
         """Rules whose conflicting required outcomes (same strategy, one field) cannot both hold."""
-        by_strategy: dict[MatchStrategy, list[BaseExpressionAPI]] = {}
+        by_strategy: dict[t.Any, list[BaseExpressionAPI]] = {}
         for _, dimension, region in entries:
-            if dimension.match_strategy in (MatchStrategy.TRUTHY, MatchStrategy.PRESENCE, MatchStrategy.OUTCOME):
+            if strategy_for(dimension.match_strategy).stores_outcome:
                 by_strategy.setdefault(dimension.match_strategy, []).append(required_outcome(region))
         conflict = ma.lit(False)
         for outcomes in by_strategy.values():
@@ -770,90 +595,25 @@ class TruthyField(Field):
             return self._no_rules(bound)
         return self._rules(bound.filter(conflict.fill_null(False)))
 
-    def map_truthy(self, value: t.Any) -> t.Any:
-        """Rule value to its declared outcome through the field's truthy mapping."""
-        mapping = self.context_field.truthy
-        if not is_expression(value):
-            try:
-                return mapping[value]
-            except KeyError:
-                raise DecisionTableError(f"{value!r} has no truthy mapping on {self.name!r}") from None
-        result = ma.lit(0)
-        for mapped, mapped_outcome in mapping.items():
-            if mapped is None:
-                continue
-            result = ma.when(value.eq(exact_literal(mapped)).fill_null(False)).then(mapped_outcome).otherwise(result)
-        return result
-
-    def map_presence(self, value: t.Any) -> t.Any:
-        """``IS_NULL`` to 1, ``IS_NOT_NULL`` to -1; the wildcard is handled by the caller."""
-        if not is_expression(value):
-            try:
-                return {"IS_NULL": 1, "IS_NOT_NULL": -1}[value]
-            except KeyError:
-                raise DecisionTableError(f"{value!r} is not IS_NULL or IS_NOT_NULL") from None
-        return (
-            ma.when(value.eq("IS_NULL"))
-            .then(1)
-            .when(value.eq("IS_NOT_NULL"))
-            .then(-1)
-            .otherwise(0)
-        )
-
-    @staticmethod
-    def pattern_match(strategy: t.Any, value: BaseExpressionAPI, pattern: t.Any) -> BaseExpressionAPI:
-        """Whether ``value`` satisfies a pattern: the one operation used for context patterns.
-
-        ``strategy`` is a ``MatchStrategy`` or, for per-row conditions, an expression of
-        strategy names (``pattern_conditions.strategy``).
-        """
-        if is_expression(strategy):
-            return (
-                ma.when(strategy.eq(MatchStrategy.PREFIX.value))
-                .then(value.str.starts_with(pattern))
-                .when(strategy.eq(MatchStrategy.SUFFIX.value))
-                .then(value.str.ends_with(pattern))
-                .when(strategy.eq(MatchStrategy.CONTAINS.value))
-                .then(value.str.contains(pattern))
-                .otherwise(value.str.regex_contains(pattern))
-            )
-        if strategy is MatchStrategy.PREFIX:
-            return value.str.starts_with(pattern)
-        if strategy is MatchStrategy.SUFFIX:
-            return value.str.ends_with(pattern)
-        if strategy is MatchStrategy.CONTAINS:
-            return value.str.contains(pattern)
-        if strategy in (MatchStrategy.REGEX, MatchStrategy.CONTEXT_REGEX):
-            return value.str.regex_contains(pattern)
-        raise DecisionTableError(f"{strategy!r} is not a pattern strategy")
-
     @classmethod
-    def classify(cls, strategy: t.Any, value: BaseExpressionAPI, pattern: t.Any) -> BaseExpressionAPI:
-        """Ternary outcome of a concrete value: 1 on a match, -1 otherwise, 0 when missing."""
+    def classify(cls, strategy: BaseExpressionAPI, value: BaseExpressionAPI, pattern: t.Any) -> BaseExpressionAPI:
+        """Ternary outcome of a concrete value: 1 on a match, -1 otherwise, 0 when missing.
+
+        ``strategy`` is an expression of strategy names (``pattern_conditions.strategy``).
+        """
         return (
             ma.when(value.is_null())
             .then(0)
-            .when(cls.pattern_match(strategy, value, pattern))
+            .when(pattern_dispatch(value, strategy, pattern))
             .then(1)
             .otherwise(-1)
         )
-
-    def scalar_cell(self, raw: BaseExpressionAPI, source_dtype: t.Any) -> tuple[t.Any, t.Any]:
-        return raw, self.wildcard_flag(raw, source_dtype)
 
     def regions(self, bound: Relation, region: Region, dimension_index: int) -> Relation:
         return self.value_regions(bound, region, dimension_index)
 
     def entry_columns(self, name: str) -> tuple[str]:
         return (name,)
-
-    def entry_dimension(self, name: str) -> Dimension:
-        return Dimension(
-            dimension_name=name,
-            context_field=self.context_field.name,
-            rule_field=name,
-            match_strategy=MatchStrategy.OUTCOME,
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -862,8 +622,8 @@ class TruthyField(Field):
 
 
 def family_for(dimension: Dimension) -> Field:
-    """The field family a dimension's strategy is interpreted by."""
-    if dimension.match_strategy in TRUTHY_STRATEGIES:
+    """The field family a dimension's plan kind is interpreted by."""
+    if strategy_for(dimension.match_strategy).plan_kind in ("ternary", "pattern"):
         return TruthyField(dimension.field)
     if type_family(dimension.field.data_type).is_ordered:
         return OrderedField(dimension.field)

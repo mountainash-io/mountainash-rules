@@ -229,6 +229,12 @@ class TypeFamily:
     def reduce(self, field: ContextField, value: t.Any) -> t.Any:
         return value
 
+    def authored_at_role(
+        self, field: ContextField, value: t.Any, *, role: t.Literal["engine", "table"]
+    ) -> t.Any:
+        """An authored Python value as ``role`` reads it (only DATETIME differs between roles)."""
+        return value
+
     def literal(self, field: ContextField, value: t.Any) -> BaseExpressionAPI:
         return value if isinstance(value, BaseExpressionAPI) else ma.lit(value)
 
@@ -735,6 +741,12 @@ class DatetimeFamily(TypeFamily):
             if step == 1
             else value.replace(microsecond=value.microsecond // step * step)
         )
+
+    def authored_at_role(
+        self, field: ContextField, value: t.Any, *, role: t.Literal["engine", "table"]
+    ) -> t.Any:
+        """The engine keeps a sub-unit authored value; construction floors it to the declared unit."""
+        return value if role == "engine" else self.reduce(field, value)
 
     def quantise(
         self, field: ContextField, value: BaseExpressionAPI

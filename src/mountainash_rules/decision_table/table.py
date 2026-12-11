@@ -17,28 +17,12 @@ from functools import cached_property
 
 from mountainash.relations import Relation
 
-from mountainash_rules.core.constants import DataType, MatchStrategy
+from mountainash_rules.core.constants import DataType
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.decision_table.fields import NEGATION_STRATEGIES, family_for
-from mountainash_rules.decision_table.stages import POSITIVE_STRATEGIES
+from mountainash_rules.core.strategies import outcome_dimension, outcome_field, strategy_for
 
 if t.TYPE_CHECKING:
     from mountainash_rules.decision_table.apply import MatchOperation
-
-OUTCOME_STRATEGIES = frozenset({MatchStrategy.TRUTHY, MatchStrategy.PRESENCE, MatchStrategy.OUTCOME})
-OUTCOME_FIELD_PREFIX = "outcome__"
-
-
-def outcome_field(column: str) -> str:
-    """The context field that supplies the ternary outcome the engine compares with ``column``.
-
-    Each int8 outcome column of ``entries`` is read by one OUTCOME dimension, whose context
-    value is the caller's already computed ternary for that column.  The field is named after
-    the column, never after the source field, so one source field can feed any number of
-    outcome columns and never collides with the field's own value dimensions.
-    """
-    return f"{OUTCOME_FIELD_PREFIX}{column}"
-
 
 def _natural(column: str) -> tuple:
     """Sort key putting ``d__pattern_2`` before ``d__pattern_10``."""
@@ -47,13 +31,7 @@ def _natural(column: str) -> tuple:
 
 def _outcome(column: str) -> tuple[ContextField, Dimension]:
     field = ContextField(name=outcome_field(column), data_type=DataType.INT)
-    dimension = Dimension(
-        dimension_name=column,
-        context_field=field.name,
-        rule_field=column,
-        match_strategy=MatchStrategy.OUTCOME,
-    )
-    return field, dimension
+    return field, outcome_dimension(column, field.name)
 
 
 def derive_entry_metadata(
@@ -73,23 +51,17 @@ def derive_entry_metadata(
     dimensions: list[Dimension] = []
     positive: set[str] = set()
     for dimension in source_metadata.dimensions:
-        strategy = dimension.match_strategy
-        if strategy in POSITIVE_STRATEGIES:
-            if dimension.context_field not in positive:
-                positive.add(dimension.context_field)
-                dimensions.append(family_for(dimension).entry_dimension(dimension.context_field))
-        elif strategy in NEGATION_STRATEGIES:
-            dimensions.append(
-                family_for(dimension).entry_dimension(
-                    dimension.dimension_name,
-                    negated=True,
-                    is_set=strategy is MatchStrategy.SET_EXCLUSION,
-                )
-            )
-        elif strategy in OUTCOME_STRATEGIES:
-            field, outcome = _outcome(dimension.dimension_name)
-            fields.append(field)
-            dimensions.append(outcome)
+        definition = strategy_for(dimension.match_strategy)
+        entry = definition.entry_dimension(dimension)
+        if entry is None:
+            continue
+        if definition.plan_kind == "positive":
+            if entry.dimension_name in positive:
+                continue
+            positive.add(entry.dimension_name)
+        elif definition.stores_outcome:
+            fields.append(ContextField(name=entry.context_field, data_type=DataType.INT))
+        dimensions.append(entry)
     columns = pattern_conditions.select("column").to_dicts()
     for column in sorted((row["column"] for row in columns), key=_natural):
         field, outcome = _outcome(column)
@@ -150,4 +122,4 @@ class DecisionTable:
         return MatchOperation(self, contexts, scopes)
 
 
-__all__: t.Sequence[str] = ("DecisionTable", "derive_entry_metadata", "outcome_field")
+__all__: t.Sequence[str] = ("DecisionTable", "derive_entry_metadata")
