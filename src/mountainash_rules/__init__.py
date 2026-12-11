@@ -22,13 +22,9 @@ from mountainash_rules.core.result import ExplainResult, RuleResult
 from mountainash_rules.decision_table.apply import MatchOperation, MatchResult
 from mountainash_rules.decision_table.build import build_decision_table
 from mountainash_rules.decision_table.errors import DecisionTableError
+from mountainash_rules.decision_table.findings import Finding
 from mountainash_rules.decision_table.persistence import VerificationReport, verify_saved_table
-from mountainash_rules.decision_table.prevalidate import (
-    DataContractError,
-    Finding,
-    ValidatedRules,
-    prevalidate,
-)
+from mountainash_rules.decision_table.prevalidate import DataContractError, ValidatedRules, prevalidate
 from mountainash_rules.decision_table.table import DecisionTable
 from mountainash_rules.engines.filter.engine import ExpressionRulesEngine
 
