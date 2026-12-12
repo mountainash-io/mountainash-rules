@@ -228,7 +228,7 @@ Read [The five layers of a DecisionTable](chapters/01-two-rule-engines/index.md#
 
 ### What does `prevalidate` check?
 
-Declared columns and types, UUID and scope identity, null cells, contributions, strategy and type pairings, and duplicate or conflicting rules. It collects every breach and raises `DataContractError`, or returns `ValidatedRules`; unsatisfiable rules are warnings.
+Declared columns and types, UUID and scope identity, null cells, set cells that mix the wildcard marker with values, DECIMAL values finer than the declared scale, contributions, strategy and type pairings, and duplicate or conflicting rules. It collects every breach and raises `DataContractError`, or returns `ValidatedRules`; unsatisfiable rules are warnings. A check that cannot execute on the backend is itself a breach (`validation_check_error`).
 
 Read [Layer 1: prevalidation](chapters/07-decision-table-construction/index.md#layer-1-prevalidation).
 
@@ -284,12 +284,12 @@ Read [How it executes](chapters/08-applying-decision-tables/index.md#how-it-exec
 
 ### What may change where when I add a strategy?
 
-The enum and validation, the engine's compiler arm, a strategy class for prevalidation and construction, and tests on both backends.
+The enum value and one strategy definition in `core/strategies.py`, its cases in the conformance suite, and tests on both backends for anything the suite does not cover.
 
 Read [What changes where](chapters/11-extending-and-maintaining/index.md#what-changes-where).
 
 ### Which Mountainash workarounds remain?
 
-#366 (integer division on DuckDB) and #376 (null ordering in windows). `duckdb` is pinned `<2.0` for #363.
+#366 (integer division on DuckDB), #376 (null ordering in windows) and #436 (a validation rule rooted in NOT reads unknown on Ibis-DuckDB). `duckdb` is pinned `<2.0` for #363.
 
 Read [Known upstream workarounds](chapters/11-extending-and-maintaining/index.md#known-upstream-workarounds).

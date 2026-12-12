@@ -57,7 +57,7 @@ ContextField(name="spend", data_type=DataType.INT, wildcard_declared=True)   # n
 
 A field has exactly one marker, and every dimension on the field uses it. **Null is never an implicit wildcard**: a rule-side null is a don't-care only on a field that declares null as its wildcard. On any other field it is invalid data, which `prevalidate` reports for a DecisionTable.
 
-For a `RANGE`, a marker endpoint is unbounded on that side. For a set strategy, a list that holds the marker is a don't-care for that rule.
+For a `RANGE`, a marker endpoint is unbounded on that side. For a set strategy, a list that is exactly the marker (`["*"]`) is a don't-care for that rule. A list that mixes the marker with values (`["*", "EU"]`) has no single meaning, since the engine would read it as the set `{"EU"}`, so `prevalidate` rejects it as `mixed_wildcard_set`: a set is either the marker alone or values only.
 
 ## Missing and null context values
 
@@ -148,6 +148,8 @@ The explicit null in the second context says "no region": R2 matches that fact. 
 | `outcome` | an int8 ternary | the rule's and the context's outcomes are equal and non-zero | they are opposite non-zero |
 
 In every case a wildcard rule cell and an unknown context score 0. `context_regex` also scores 0 for a missing context value. `min`, `max` and `range` need a numeric or temporal field; the string strategies need a `STR` field; list elements must not be null.
+
+An authored `DECIMAL` rule value (a cell, an endpoint or a set element) should already be at the field's declared `scale`. The engine evaluates what it is given and rounds an authored value with the field's declared rounding, but for a DecisionTable `prevalidate` rejects a value with more decimal places than the scale as `decimal_scale_exceeded`, so the author fixes the rule or the declared scale instead of relying on silent rounding. Declared markers are exempt.
 
 ```python
 rules = pl.DataFrame({

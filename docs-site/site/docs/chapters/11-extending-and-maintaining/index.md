@@ -19,7 +19,7 @@ The package has one public import surface (the package root), two engines that s
 
 | Change | Where | Evidence that must stay valid |
 |---|---|---|
-| A new match strategy | enum value in `core/constants.py`; validation in `core/dimension.py`; its `match` arm in `core/compiler.py`; a strategy class in `decision_table/strategies.py` (and a field-family interpretation if it needs a new region); tests in `tests/core` and `tests/decision_table` | Engine scoring, prevalidation, construction and the finite-completion oracle all agree on both backends. |
+| A new match strategy | enum value in `core/constants.py`; one `StrategyDefinition` registered in `core/strategies.py` (the filter engine, metadata validation, prevalidation, construction and application all read it); its cases in `tests/strategies/cases.py` (and a field-family interpretation in `decision_table/fields.py` only if it needs a new region); extra tests in `tests/core` and `tests/decision_table` only for behaviour the conformance suite does not cover | The conformance suite (region↔score, admission, signature and intersection soundness, engine/table agreement), prevalidation, construction and the finite-completion oracle all agree on both backends. |
 | A field type or `ContextField` attribute | Declaration in `core/dimension.py` and `core/constants.py` (`DataType`); type behavior in `core/type_families.py` (checks, codecs, binding, admission, signatures and arithmetic); flat-table shape in `core/metadata_tables.py`. Context and region orchestration remain in `core/context.py` and `decision_table/fields.py`. | Metadata survives `to_tables` / `from_tables`; saved tables reload equal; binding converts and reduces as declared. |
 | A hit policy or selection rule | `core/constants.py`, `core/hit_policy.py`, `core/result.py` | Single and batch evaluation agree; re-selection restrictions remain correct; policies stay call-time arguments. |
 | An aggregate operation | `core/aggregate.py` (`AggregateOp`), `decision_table/folds.py`, `core/metadata_tables.py` | Folded outputs, persistence and `build_id` of the metadata. |
@@ -29,10 +29,10 @@ The package has one public import surface (the package root), two engines that s
 
 ### Adding a strategy, step by step
 
-1. Add the member to `MatchStrategy` and any type rules to `DimensionsMetadata` validation.
-2. Add its comparison to `DimensionCompiler.compile_dimension` so the engine scores it. Wildcard and missing-context handling come from the shared `_ternary` wrapper; keep them.
-3. Add a strategy class in `decision_table/strategies.py` that lowers a rule cell into a region, so `prevalidate` and `build_decision_table` can interpret it. If the comparison is not a region the existing families can cut, make it an int8 outcome column the way patterns are.
-4. Test the strategy on Polars and Ibis-DuckDB: every rule-by-context cell of its scoring table in `tests/core/test_compiler.py`, and the equivalence of the built table with the engine in `tests/decision_table`.
+1. Add the member to `MatchStrategy` in `core/constants.py`.
+2. Write one `StrategyDefinition` in `core/strategies.py` and register it. It states what the strategy admits per role (`engine`, `table`), its operand columns and shape, how it binds and scores for the engine (wildcard and missing-context handling come from the shared helpers; keep them), the region its concrete cells denote, its row checks and signature, and, for DecisionTable construction, its column plan, stored entry dimension and context outcome. Reuse the lowered cells of `core/lowering.py`; if the comparison is not a region the existing families can cut, store it as an int8 outcome column the way patterns are. Nothing else dispatches on the strategy, so the compiler, metadata validation, `hit_policy`, `build`, the stages, `apply` and prevalidation need no change.
+3. Add the strategy's cases to `tests/strategies/cases.py` (and its field and sample rules to `tests/strategies/strategy_fields.py`). The suite runs over every registered definition on Polars and Ibis-DuckDB: the engine score agrees with region membership, admission matches what each consumer accepts, equal signatures mean equal meaning, `is_empty(intersect(...))` is never claimed for a shared value (and `Unknown` is never empty), and the built table returns the same source rules as the engine.
+4. Add tests in `tests/core/test_compiler.py` and `tests/decision_table/` only for behaviour the suite does not cover.
 5. Update the user quickstart, the book's strategy tables (Chapter 3) and `AGENTS.md`.
 
 ## Null and wildcard invariants
@@ -56,7 +56,8 @@ The release gate:
 
 ```bash
 POLARS_MAX_THREADS=2 hatch run test:test-target tests/core tests/filter tests/decision_table \
-    tests/context_validation tests/test_public_api.py tests/test_backend_purity.py -q --no-cov
+    tests/context_validation tests/test_public_api.py tests/test_backend_purity.py tests/strategies \
+    -q --no-cov
 ```
 
 Backend-dependent tests run on `polars` and `ibis-duckdb` by default; choose with `--backends`. Persistence tests against remote storage run only when `MOUNTAINASH_RULES_SCRATCH_PROFILE` and `MOUNTAINASH_RULES_SCRATCH_PATH` are set. Built tables are shared across tests through `tests/decision_table/table_fixtures.py`; a test that spies on, mutates or tests the build builds its own.
@@ -65,7 +66,7 @@ The finite-completion oracle (`tests/decision_table/oracles/`) is the reference 
 
 ## Known upstream workarounds
 
-Two Mountainash behaviours are worked around in code, each commented at its call site: #366 (integer division on DuckDB; `masks.py`) and #376 (null ordering in windows; `stages.py`). `duckdb` is pinned `<2.0` (backlog #363). Remove each workaround when the upstream item closes.
+Three Mountainash behaviours are worked around in code, each commented at its call site: #366 (integer division on DuckDB; `masks.py`), #376 (null ordering in windows; `stages.py`) and #436 (a validation rule rooted in NOT reads unknown on Ibis-DuckDB, so prevalidation writes each pass condition as a CASE; `prevalidate_checks.py`). `duckdb` is pinned `<2.0` (backlog #363). Remove each workaround when the upstream item closes.
 
 ## Review checklist
 
