@@ -919,7 +919,7 @@ class Regex(_Pattern):
 
     def _payload_wildcard(self, dim, schema, column):
         payload, wildcard = super()._payload_wildcard(dim, schema, column)
-        return ma.when(wildcard).then("").otherwise(payload), wildcard
+        return ma.when(wildcard).then(ma.lit("")).otherwise(payload), wildcard
 
     def pattern_test(self, value, pattern):
         return value.str.regex_contains(pattern)
