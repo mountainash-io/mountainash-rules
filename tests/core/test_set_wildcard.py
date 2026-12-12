@@ -9,7 +9,8 @@ from mountainash.core.dtypes import DecimalDtype, dtype_family
 from mountainash.relations import relation
 
 from mountainash_rules import ContextField
-from mountainash_rules.core.compiler import normalize_rule_relation, rule_binding_names
+from mountainash_rules.core.compiler import normalize_rule_relation
+from mountainash_rules.core.strategies import rule_binding_names
 from mountainash_rules.core.constants import DataType
 from mountainash_rules.core.dimension import Dimension, DimensionsMetadata
 from tests.conftest import build_backend_df

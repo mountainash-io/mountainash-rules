@@ -79,6 +79,14 @@ Mountainash behaviours the package still works around, each with a comment at th
 | Mountainash backlog #366 | Integer `//` and `%` are inexact on Ibis-DuckDB for very large operands | `decision_table/masks.py`: contributor ordinals stay far below 2^53, where the arithmetic is exact |
 | Mountainash backlog #376 | Null ordering in window and sort keys differs by backend | `decision_table/stages.py`: each key is preceded by a presence flag that sorts nulls first on every backend |
 
+## Known limits
+
+`decimal_scale_exceeded` (prevalidation) compares each DECIMAL rule value with its reading at the
+field's declared scale as float64, because Ibis refuses to compare or subtract decimals of
+different scales. A value whose excess digits lie below double precision (roughly 15 or more
+significant digits) is not reported. This applies to both backends; realistic rule data is far
+from that limit.
+
 ## Testing
 
 ```bash

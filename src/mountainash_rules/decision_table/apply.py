@@ -8,7 +8,7 @@ computes the context's ternary outcome for every int8 outcome column, and then c
 filter engine once over the selected entries with the table's ``entry_metadata``.
 
 The engine reads each int8 outcome column of ``entries`` (patterns, authored TRUTHY and
-PRESENCE dimensions) through ``MatchStrategy.OUTCOME`` against a context outcome supplied
+PRESENCE dimensions) through the OUTCOME strategy against a context outcome supplied
 under ``outcome_field(column)``, and handles every other dimension itself.  Every matching
 entry is returned with its specificity; no rank filtering happens here.
 
@@ -39,40 +39,20 @@ import mountainash.expressions as ma
 from mountainash.expressions import BaseExpressionAPI
 from mountainash.relations import Relation, relation
 
-from mountainash_rules.core.compiler import truthy_outcome
 from mountainash_rules.core.constants import HitPolicy, MatchStrategy
 from mountainash_rules.core.context import bind_context_columns
 from mountainash_rules.core.dimension import Dimension, DimensionsMetadata
+from mountainash_rules.core.strategies import outcome_field, presence_column, strategy_for
 from mountainash_rules.decision_table.errors import DecisionTableError
-from mountainash_rules.decision_table.fields import TruthyField
 from mountainash_rules.decision_table.helpers import select_scopes
-from mountainash_rules.decision_table.table import OUTCOME_STRATEGIES, DecisionTable, outcome_field
+from mountainash_rules.decision_table.table import DecisionTable
 
 logger = logging.getLogger(__name__)
 
 REQUEST_ID = "request_id"
 """The context column echoed as ``matches.request_id``."""
 
-PRESENCE_PREFIX = "__presence__"
-"""Prefix of the companion column carrying a converted list's per-row presence."""
-
 IDENTITY_COLUMNS = ("scope", "entry_id", "entry_sources_id")
-_BOUND_STRATEGIES = frozenset(
-    {
-        MatchStrategy.TRUTHY,
-        MatchStrategy.PREFIX,
-        MatchStrategy.SUFFIX,
-        MatchStrategy.CONTAINS,
-        MatchStrategy.REGEX,
-        MatchStrategy.CONTEXT_REGEX,
-    }
-)
-"""Outcome strategies read through the engine's context binding (typed value, null origin)."""
-
-
-def presence_column(field: str) -> str:
-    """The companion column holding ``field``'s presence for each row of a converted list."""
-    return f"{PRESENCE_PREFIX}{field}"
 
 
 def contexts_to_relation(contexts: t.Sequence[t.Any], fields: t.Iterable[str]) -> Relation:
@@ -268,12 +248,12 @@ def _active_dimensions(
     sources = {
         dimension.dimension_name: _OutcomeSource(dimension)
         for dimension in table.source_metadata.dimensions
-        if dimension.match_strategy in OUTCOME_STRATEGIES
+        if strategy_for(dimension.match_strategy).stores_outcome
     }
     derived = [
         dimension.dimension_name
         for dimension in metadata.dimensions
-        if dimension.match_strategy is MatchStrategy.OUTCOME and dimension.dimension_name not in sources
+        if strategy_for(dimension.match_strategy).stores_outcome and dimension.dimension_name not in sources
     ]
     unreferenced: set[str] = set()
     if derived:
@@ -295,27 +275,14 @@ def _active_dimensions(
     outcomes = {
         d.dimension_name: sources[d.dimension_name]
         for d in metadata.dimensions
-        if d.match_strategy is MatchStrategy.OUTCOME and d.dimension_name not in unreferenced
+        if strategy_for(d.match_strategy).stores_outcome and d.dimension_name not in unreferenced
     }
     return active, outcomes
 
 
 def _pattern_dimension(row: dict) -> Dimension:
     """The context-side dimension of one ``pattern_conditions`` row."""
-    strategy = MatchStrategy(row["strategy"])
-    if strategy is MatchStrategy.CONTEXT_REGEX:
-        return Dimension(
-            dimension_name=row["column"],
-            context_field=row["context_field"],
-            match_strategy=strategy,
-            regex_pattern=row["pattern"],
-        )
-    return Dimension(
-        dimension_name=row["column"],
-        context_field=row["context_field"],
-        match_strategy=strategy,
-        rule_field=row["column"],
-    )
+    return strategy_for(MatchStrategy(row["strategy"])).pattern_dimension(row)
 
 
 def _prepared_contexts(
@@ -331,14 +298,14 @@ def _prepared_contexts(
     value_fields = dict.fromkeys(
         by_name[name].context_field
         for name in active
-        if by_name[name].match_strategy is not MatchStrategy.OUTCOME
+        if not strategy_for(by_name[name].match_strategy).stores_outcome
     )
     keep = [REQUEST_ID, *(field for field in value_fields if field in present)]
     to_bind = [
         source.dimension
         for source in outcomes.values()
         if source.dimension.context_field in present
-        and source.dimension.match_strategy in _BOUND_STRATEGIES
+        and strategy_for(source.dimension.match_strategy).binds_context
     ]
     bound = contexts
     if to_bind:
@@ -359,28 +326,11 @@ def _outcome_expression(source: _OutcomeSource, present: set[str]) -> BaseExpres
     field = dimension.context_field
     if field not in present:
         return ma.lit(0)  # an absent column is unknown everywhere
-    strategy = dimension.match_strategy
-    name = dimension.dimension_name
-    companion = presence_column(field)
-    if strategy is MatchStrategy.OUTCOME:
-        return ma.col(field).fill_null(0)
-    if strategy is MatchStrategy.PRESENCE:
-        if companion in present:
-            return ma.col(companion)
-        return ma.when(ma.col(field).is_null()).then(1).otherwise(-1)
-    if strategy is MatchStrategy.TRUTHY:
-        mapped = truthy_outcome(dimension, ma.col(f"__ctx_value_{name}"), context=True)
-        if companion in present:
-            return ma.when(ma.col(companion).eq(ma.lit(0))).then(0).otherwise(mapped)
-        return mapped
-    # The one pattern operation: construction classifies named values with the same call.
-    holds = TruthyField.pattern_match(strategy, ma.col(f"__ctx_value_{name}"), source.pattern)
-    return ma.when(~ma.col(f"__ctx_present_{name}")).then(0).when(holds).then(1).otherwise(-1)
+    return strategy_for(dimension.match_strategy).context_outcome(dimension, present, source.pattern)
 
 
 __all__: t.Sequence[str] = (
     "MatchOperation",
     "MatchResult",
     "contexts_to_relation",
-    "presence_column",
 )

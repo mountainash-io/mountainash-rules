@@ -8,7 +8,7 @@ import pytest
 from mountainash_rules.core.aggregate import Aggregate
 from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.decision_table.table import outcome_field
+from mountainash_rules.core.strategies import outcome_field
 from tests.decision_table.apply_support import (
     all_contexts,
     build,

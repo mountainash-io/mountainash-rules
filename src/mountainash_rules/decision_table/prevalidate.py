@@ -8,12 +8,12 @@ from typing import Any, Literal
 import mountainash.expressions as ma
 from mountainash.core.dtypes import ListDtype, dtype_family
 
-from mountainash_rules.core.constants import DataType, MatchStrategy
+from mountainash_rules.core.constants import DataType
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.core.numeric import exact_literal, typed_marker_predicate
 from mountainash_rules.core.type_families import type_family
-from mountainash_rules.decision_table.fields import BOUND_SCOPE, BOUND_UUID, SOURCE_UUID, family_for
-from mountainash_rules.decision_table.strategies import strategy_for, unsatisfiable_rules
+from mountainash_rules.core.strategies import strategy_for
+from mountainash_rules.decision_table.fields import BOUND_SCOPE, BOUND_UUID, SOURCE_UUID
+from mountainash_rules.decision_table.strategies import unsatisfiable_rules
 
 
 @dataclass(frozen=True, order=True)
@@ -44,10 +44,6 @@ class ValidatedRules:
     warnings: tuple[Finding, ...]
 
 
-_SET = {MatchStrategy.SET_MEMBERSHIP, MatchStrategy.SET_EXCLUSION}
-_PATTERNS = {MatchStrategy.REGEX, MatchStrategy.PREFIX, MatchStrategy.SUFFIX, MatchStrategy.CONTAINS, MatchStrategy.CONTEXT_REGEX}
-
-
 def _sorted_findings(findings: list[Finding]) -> tuple[Finding, ...]:
     return tuple(sorted(findings, key=lambda finding: (finding.kind, finding.detail, finding.rule_uuids)))
 
@@ -59,17 +55,6 @@ def _uuids(values: list[Any]) -> tuple[Any, ...]:
 def _declared_scopes(metadata: DimensionsMetadata) -> set[str]:
     scopes = {output.scope or "default" for output in metadata.outputs}
     return scopes or {"default"}
-
-
-def _strategy_allowed(dim: Dimension) -> bool:
-    strategy, family = dim.match_strategy, type_family(dim.data_type)
-    if strategy in (MatchStrategy.OUTCOME, MatchStrategy.PRESENCE, MatchStrategy.TRUTHY):
-        return True
-    if strategy in _PATTERNS:
-        return family.supports_pattern
-    if strategy in _SET | {MatchStrategy.EXACT, MatchStrategy.NOT_EQUAL}:
-        return family.supports_table_equality
-    return strategy in {MatchStrategy.RANGE, MatchStrategy.MIN, MatchStrategy.MAX} and family.is_ordered
 
 
 def _schema_type_compatible(dtype: Any, field: ContextField, is_set: bool) -> bool:
@@ -94,19 +79,19 @@ def _list_element_schema_compatible(dtype: Any, field: ContextField) -> bool:
 def _dimension_findings(dim: Dimension, schema: dict[str, Any]) -> list[Finding]:
     """Schema-level breaches of one dimension's strategy, rule columns and rule dtypes."""
     errors: list[Finding] = []
-    if not _strategy_allowed(dim):
+    definition = strategy_for(dim.match_strategy)
+    if not definition.admits(dim.field, "table"):
         errors.append(Finding("unsupported_strategy_type", "error", f"{dim.dimension_name}: {dim.match_strategy.value} is incompatible with {dim.data_type.value}", ()))
-    if dim.match_strategy is MatchStrategy.CONTEXT_REGEX:
-        return errors
-    columns = ((dim.range_min_field, False), (dim.range_max_field, False)) if dim.match_strategy is MatchStrategy.RANGE else ((dim.resolved_rule_field, dim.match_strategy in _SET),)
-    for column, is_set in columns:
+    shape = definition.operand_shape(dim)
+    for column in definition.operand_columns(dim):
+        is_set = shape == "list"
         if column not in schema:
             errors.append(Finding("missing_rule_column", "error", f"Missing rule column {column!r}", ()))
         elif is_set and not _schema_type_compatible(schema[column], dim.field, True):
             errors.append(Finding("incompatible_list_dtype", "error", f"{column!r} must be a list", ()))
         elif is_set and not _list_element_schema_compatible(schema[column], dim.field):
             errors.append(Finding("incompatible_list_element", "error", f"{column!r} has incompatible element type", ()))
-        elif dim.match_strategy not in {MatchStrategy.PRESENCE, MatchStrategy.OUTCOME} and not _schema_type_compatible(schema[column], dim.field, is_set):
+        elif shape not in ("text", "int8") and not _schema_type_compatible(schema[column], dim.field, is_set):
             errors.append(Finding("incompatible_rule_dtype", "error", f"Rule column {column!r} is incompatible with {dim.data_type.value}", ()))
     return errors
 
@@ -140,46 +125,6 @@ def _add_schema_findings(metadata: DimensionsMetadata, schema: dict[str, Any], e
             errors.append(Finding("output_type_conflict", "error", f"Output {name!r} has incompatible types across scopes", tuple(sorted(scopes[name]))))
 
 
-def _signature_scalar_payload(
-    dim: Dimension,
-    field: str,
-    schema: dict[str, Any],
-) -> tuple[Any, Any, Any]:
-    raw = ma.col(field)
-    wildcard = typed_marker_predicate(
-        raw,
-        schema[field],
-        [dim.field.wildcard] if dim.field.wildcard_declared else [],
-    )
-    missing = raw.is_null() & ~wildcard
-    if dim.match_strategy is MatchStrategy.PRESENCE:
-        # A PRESENCE rule column holds text whatever the field's data type.
-        return wildcard, missing, ma.when(wildcard | missing).then(ma.lit("")).otherwise(raw)
-    if dim.match_strategy is MatchStrategy.OUTCOME:
-        # An OUTCOME rule column holds -1/0/1 whatever the field's data type.
-        return wildcard, missing, ma.when(wildcard | missing).then(ma.lit(0)).otherwise(raw)
-    family = type_family(dim.data_type)
-    return wildcard, missing, ma.when(wildcard | missing).then(
-        family.signature_placeholder(dim.field)
-    ).otherwise(family.signature_scalar(raw, dim.field))
-
-
-def _signature_set_payload(dim: Dimension, field: str) -> tuple[Any, Any]:
-    raw = ma.col(field)
-    marker = dim.field.wildcard
-    wildcard = (
-        raw.is_null()
-        if dim.field.wildcard_declared and marker is None
-        else raw.list.contains(exact_literal(marker)).fill_null(False)
-        if dim.field.wildcard_declared
-        else ma.lit(False)
-    )
-    payload = ma.when(wildcard).then(
-        raw.list.filter(ma.lit(False))
-    ).otherwise(raw)
-    return wildcard, type_family(dim.data_type).signature_list(payload, dim.field)
-
-
 def _signature_columns_available(schema: dict[str, Any], metadata: DimensionsMetadata) -> bool:
     if metadata.uuid_column is None or metadata.uuid_column not in schema:
         return False
@@ -199,27 +144,17 @@ def _signature_columns_available(schema: dict[str, Any], metadata: DimensionsMet
     if any(len(types) > 1 for types in output_types.values()):
         return False
     for dim in metadata.dimensions:
-        if dim.match_strategy is MatchStrategy.CONTEXT_REGEX:
-            continue
-        fields = (
-            (dim.range_min_field, dim.range_max_field)
-            if dim.match_strategy is MatchStrategy.RANGE
-            else (dim.resolved_rule_field,)
-        )
-        if any(field is None or field not in schema for field in fields):
+        definition = strategy_for(dim.match_strategy)
+        shape = definition.operand_shape(dim)
+        columns = definition.operand_columns(dim)
+        if any(column is None or column not in schema for column in columns):
             return False
-        if dim.match_strategy in _SET and not _list_element_schema_compatible(
-            schema[dim.resolved_rule_field],
-            dim.field,
-        ):
+        if shape == "list" and not _list_element_schema_compatible(schema[dim.resolved_rule_field], dim.field):
             return False
-        if (
-            dim.match_strategy not in _SET | {MatchStrategy.PRESENCE, MatchStrategy.OUTCOME}
-            and any(
-                not _schema_type_compatible(schema[field], dim.field, False)
-                and "null" not in str(dtype_family(schema[field])).lower()
-                for field in fields
-            )
+        if shape == "scalar" and any(
+            not _schema_type_compatible(schema[column], dim.field, False)
+            and "null" not in str(dtype_family(schema[column])).lower()
+            for column in columns
         ):
             return False
     return True
@@ -247,11 +182,17 @@ def _signature_findings(
         errors.append(Finding(kind, "error", detail.format(scope=group[0]), _uuids(uuids)))
 
 
-def _signatures(relation: Any, metadata: DimensionsMetadata, errors: list[Finding]) -> None:
-    """Diagnose duplicate and conflicting signatures without materializing authored rows."""
+def _signatures(relation: Any, metadata: DimensionsMetadata, errors: list[Finding], malformed: set[Any]) -> None:
+    """Diagnose duplicate and conflicting signatures without materializing authored rows.
+
+    Rules reported for a malformed cell (``malformed`` UUIDs) are dropped before grouping, all of their
+    rows included, so duplicate and conflict qualification is recomputed over the remaining rows.
+    """
     schema = relation.collect_schema(allow_execution=False)
     if not _signature_columns_available(schema, metadata):
         return
+    if malformed:
+        relation = relation.filter((~ma.col(metadata.uuid_column).is_in(sorted(malformed, key=repr))).fill_null(True))
 
     scope_name = "__pv_signature_scope"
     uuid_name = "__pv_signature_uuid"
@@ -259,22 +200,7 @@ def _signatures(relation: Any, metadata: DimensionsMetadata, errors: list[Findin
     columns = [scope.alias(scope_name), ma.col(metadata.uuid_column).alias(uuid_name)]
     condition_keys = [scope_name]
     for index, dim in enumerate(metadata.dimensions):
-        if dim.match_strategy is MatchStrategy.CONTEXT_REGEX:
-            name = f"__pv_condition_{index}"
-            columns.append(ma.lit(dim.regex_pattern).alias(name))
-            condition_keys.append(name)
-            continue
-        fields = (
-            (dim.range_min_field, dim.range_max_field)
-            if dim.match_strategy is MatchStrategy.RANGE
-            else (dim.resolved_rule_field,)
-        )
-        for endpoint, field in enumerate(fields):
-            if dim.match_strategy in _SET:
-                wildcard, payload = _signature_set_payload(dim, field)
-                missing = ma.lit(False)
-            else:
-                wildcard, missing, payload = _signature_scalar_payload(dim, field, schema)
+        for endpoint, (wildcard, missing, payload) in enumerate(strategy_for(dim.match_strategy).signature(dim, schema)):
             wildcard_name = f"__pv_condition_{index}_{endpoint}_wildcard"
             missing_name = f"__pv_condition_{index}_{endpoint}_missing"
             payload_name = f"__pv_condition_{index}_{endpoint}"
@@ -349,11 +275,15 @@ def _relation_finding(
     kind: str,
     detail: str,
     uuid_column: str | None,
+    evidence_column: str | None = None,
 ) -> Finding | None:
-    """Materialize only UUID evidence for one backend-native invalidity predicate."""
+    """Materialize only UUID evidence (and offending scalar values, when named) for one invalidity predicate."""
     selected = relation.filter(predicate)
     if selected.count_rows() == 0:
         return None
+    if evidence_column is not None:
+        values = sorted({str(row[evidence_column]) for row in selected.select(evidence_column).to_dicts()})
+        detail = detail.replace("{values}", ", ".join(f"`{value}`" for value in values))
     if uuid_column is None or uuid_column not in selected.columns:
         return Finding(kind, "error", detail, ())
     return Finding(
@@ -403,69 +333,31 @@ def _relation_value_findings(
         )
         if finding:
             errors.append(finding)
+    schema = relation.collect_schema(allow_execution=False)
     for dim in metadata.dimensions:
-        if dim.match_strategy is MatchStrategy.CONTEXT_REGEX:
-            continue
-        fields = (dim.range_min_field, dim.range_max_field) if dim.match_strategy is MatchStrategy.RANGE else (dim.resolved_rule_field,)
-        for field in fields:
-            if field not in relation.columns:
+        definition = strategy_for(dim.match_strategy)
+        columns = definition.operand_columns(dim)
+        for column in columns:
+            if column not in relation.columns:
                 continue
             if not (dim.field.wildcard_declared and dim.field.wildcard is None):
-                finding = _relation_finding(relation, ma.col(field).is_null(), "null_rule_cell", f"{field!r} is null without a null wildcard", uuid_column)
+                finding = _relation_finding(relation, ma.col(column).is_null(), "null_rule_cell", f"{column!r} is null without a null wildcard", uuid_column)
                 if finding:
                     errors.append(finding)
-        field = dim.resolved_rule_field
-        if field not in relation.columns:
+        if any(column not in relation.columns for column in columns):
             continue
-        if dim.match_strategy in _SET and _schema_type_compatible(
-            relation.collect_schema(allow_execution=False)[field], dim.field, True
-        ):
-            ordered = ma.col(field).list.sort()
-            null_element = ma.col(field).list.len().gt(0) & (
-                ordered.list.first().is_null() | ordered.list.last().is_null()
-            )
-            finding = _relation_finding(relation, null_element.fill_null(False), "null_list_element", f"{field!r} contains null", uuid_column)
+        for check in definition.checks(dim, schema):
+            if check.severity != "blocking":
+                continue
+            finding = _relation_finding(relation, check.invalid_expr, check.kind, check.detail, uuid_column, check.evidence_column)
             if finding:
                 errors.append(finding)
-        if dim.match_strategy is MatchStrategy.PRESENCE:
-            value = ma.col(field)
-            markers = [dim.field.wildcard] if dim.field.wildcard_declared else []
-            declared_wildcard = typed_marker_predicate(
-                value, relation.collect_schema(allow_execution=False)[field], markers
-            )
-            invalid = value.ne("IS_NULL") & value.ne("IS_NOT_NULL") & ~declared_wildcard
-            finding = _relation_finding(relation, invalid.fill_null(False), "invalid_presence_value", f"{field!r} must be IS_NULL or IS_NOT_NULL", uuid_column)
-            if finding:
-                errors.append(finding)
-        elif dim.match_strategy is MatchStrategy.OUTCOME:
-            value = ma.col(field)
-            invalid = value.ne(-1) & value.ne(0) & value.ne(1)
-            finding = _relation_finding(relation, invalid.fill_null(False), "invalid_outcome_value", f"{field!r} must be -1, 0, or 1", uuid_column)
-            if finding:
-                errors.append(finding)
-        if dim.match_strategy is MatchStrategy.TRUTHY:
-            dtype = relation.collect_schema(allow_execution=False)[field]
-            if _schema_type_compatible(dtype, dim.field, False):
-                cell = strategy_for(dim.match_strategy).cells(family_for(dim), relation, dim)[0]
-                mapped = [key for key in dim.field.truthy if key is not None]
-                unmapped = ~cell.wildcard & cell.value.is_not_null()
-                if mapped:
-                    unmapped = unmapped & ~cell.value.is_in(mapped)
-                finding = _relation_finding(relation, unmapped.fill_null(False), "unmapped_truthy_value", f"{field!r} is not mapped", uuid_column)
-                if finding:
-                    errors.append(finding)
 
 
 _CELL_BREACHES = frozenset({
     "null_rule_cell", "unmapped_truthy_value", "invalid_presence_value", "invalid_outcome_value",
-    "null_list_element",
+    "null_list_element", "mixed_wildcard_set", "decimal_scale_exceeded",
 })
-
-
-_EMPTY_SET_WARNINGS = {
-    MatchStrategy.SET_MEMBERSHIP: ("empty_membership_set", "is an empty membership set and can never match"),
-    MatchStrategy.SET_EXCLUSION: ("empty_exclusion_set", "is an empty exclusion set and excludes nothing"),
-}
 
 
 def _empty_set_findings(
@@ -473,18 +365,18 @@ def _empty_set_findings(
 ) -> tuple[list[Finding], dict[str, set[Any]]]:
     """Warnings for empty set rules, and the rules each context field already explains."""
     uuid_column = metadata.uuid_column
+    schema = relation.collect_schema(allow_execution=False)
     findings: list[Finding] = []
     covered: dict[str, set[Any]] = {}
     for dim in dimensions:
-        if dim.match_strategy not in _EMPTY_SET_WARNINGS:
-            continue
-        kind, detail = _EMPTY_SET_WARNINGS[dim.match_strategy]
-        field = dim.resolved_rule_field
-        empty = relation.filter(ma.col(field).list.len().eq(0).fill_null(False))
-        uuids = _uuids([row[uuid_column] for row in empty.select(uuid_column).to_dicts()])
-        if uuids:
-            findings.append(Finding(kind, "warning", f"{field!r} {detail}", uuids))
-            covered.setdefault(dim.context_field, set()).update(uuids)
+        for check in strategy_for(dim.match_strategy).checks(dim, schema):
+            if check.severity != "warning":
+                continue
+            empty = relation.filter(check.invalid_expr)
+            uuids = _uuids([row[uuid_column] for row in empty.select(uuid_column).to_dicts()])
+            if uuids:
+                findings.append(Finding(check.kind, "warning", check.detail, uuids))
+                covered.setdefault(dim.context_field, set()).update(uuids)
     return findings, covered
 
 
@@ -543,13 +435,13 @@ def prevalidate(rules: Any, metadata: DimensionsMetadata) -> ValidatedRules:
                 f"Duplicate UUID in scope {row['__pv_scope']!r}",
                 (row[copied_metadata.uuid_column],),
             ))
-    _signatures(captured, copied_metadata, errors)
+    blocked = {uuid for finding in errors if finding.kind in _CELL_BREACHES for uuid in finding.rule_uuids}
+    _signatures(captured, copied_metadata, errors, blocked)
     warnings: list[Finding] = []
     if identified:
         # A warning needs only its own condition columns, so dimensions with schema breaches are
         # skipped while the others still report.
         sound = [dim for dim in copied_metadata.dimensions if not _dimension_findings(dim, schema)]
-        blocked = {uuid for finding in errors if finding.kind in _CELL_BREACHES for uuid in finding.rule_uuids}
         empty, covered = _empty_set_findings(captured, copied_metadata, sound)
         warnings = empty + _unsatisfiable_findings(captured, copied_metadata, sound, blocked, covered)
     breaches, found_warnings = _sorted_findings(errors), _sorted_findings(warnings)

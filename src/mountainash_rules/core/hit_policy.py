@@ -7,7 +7,8 @@ from dataclasses import dataclass
 
 import mountainash.expressions as ma
 
-from mountainash_rules.core.constants import HitPolicy, MatchStrategy
+from mountainash_rules.core.constants import HitPolicy
+from mountainash_rules.core.strategies import strategy_for
 
 if t.TYPE_CHECKING:
     from mountainash_rules.core.dimension import DimensionsMetadata
@@ -73,15 +74,7 @@ def selection_info_from_metadata(
     fields: list[str] = []
     if metadata is not None:
         for d in metadata.dimensions:
-            if d.match_strategy == MatchStrategy.RANGE:
-                fields.extend(
-                    [
-                        t.cast(str, d.range_min_field),
-                        t.cast(str, d.range_max_field),
-                    ]
-                )
-            elif d.match_strategy != MatchStrategy.CONTEXT_REGEX:
-                fields.append(d.resolved_rule_field)
+            fields.extend(strategy_for(d.match_strategy).operand_columns(d))
     effective_priority = priority_field
     validate_priority_field(effective_priority)
     return SelectionInfo(

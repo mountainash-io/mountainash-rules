@@ -138,6 +138,8 @@ class DimensionsMetadata(BaseModel):
 
     @model_validator(mode="after")
     def _bind_fields(self):
+        from mountainash_rules.core.strategies import strategy_for  # function-level: strategies imports this module
+
         by_name: dict[str, ContextField] = {}
         for field in self.fields:
             previous = by_name.setdefault(field.name, field)
@@ -151,14 +153,9 @@ class DimensionsMetadata(BaseModel):
             except KeyError as exc:
                 raise ValueError(f"Undeclared context field {dim.context_field!r}") from exc
             object.__setattr__(dim, "_field", field)
-            family = type_family(field.data_type)
-            if dim.match_strategy in (MatchStrategy.MIN, MatchStrategy.MAX, MatchStrategy.RANGE):
-                if family.ordered_refusal is not None:
-                    raise ValueError(family.ordered_refusal)
-                if not (family.is_numeric or family.is_temporal):
-                    raise ValueError(f"{dim.match_strategy.value} requires a numeric or temporal field")
-            if dim.match_strategy in (MatchStrategy.REGEX, MatchStrategy.CONTEXT_REGEX, MatchStrategy.PREFIX, MatchStrategy.SUFFIX, MatchStrategy.CONTAINS) and not family.supports_pattern:
-                raise ValueError(f"{dim.match_strategy.value} requires STR")
+            definition = strategy_for(dim.match_strategy)
+            if not definition.admits(field, "engine"):
+                raise ValueError(definition.refusal(field))
         if len({dim.dimension_name for dim in self.dimensions}) != len(self.dimensions):
             raise ValueError("Duplicate dimension names")
         outputs: set[tuple[str | None, str]] = set()

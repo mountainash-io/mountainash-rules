@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from mountainash import CheckpointPolicy, materialization_scope
 from mountainash.relations import Relation
 
-from mountainash_rules.core.constants import MatchStrategy
+from mountainash_rules.core.strategies import strategy_for
 from mountainash_rules.core.dimension import DimensionsMetadata
 from mountainash_rules.core.metadata_tables import metadata_to_tables
 from mountainash_rules.decision_table.prevalidate import ValidatedRules
@@ -81,12 +81,7 @@ def declared_rule_columns(metadata: DimensionsMetadata) -> tuple[str, ...]:
     """Every rule column the metadata declares: identity, scope, dimension cells, contributions."""
     columns: list[str | None] = [metadata.uuid_column, metadata.scope_column]
     for dimension in metadata.dimensions:
-        if dimension.match_strategy is MatchStrategy.CONTEXT_REGEX:
-            continue  # the pattern is metadata, not a rule column
-        if dimension.match_strategy is MatchStrategy.RANGE:
-            columns += [dimension.range_min_field, dimension.range_max_field]
-        else:
-            columns.append(dimension.resolved_rule_field)
+        columns += strategy_for(dimension.match_strategy).operand_columns(dimension)
     columns += [output.contribution_column for output in metadata.outputs]
     return tuple(dict.fromkeys(column for column in columns if column is not None))
 

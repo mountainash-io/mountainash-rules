@@ -10,12 +10,12 @@ import polars as pl
 import pytest
 from mountainash.relations import Relation
 
+from mountainash_rules.core.strategies import presence_column
 from mountainash_rules.decision_table import helpers
 from mountainash_rules.decision_table.apply import (
     MatchOperation,
     MatchResult,
     contexts_to_relation,
-    presence_column,
 )
 from mountainash_rules.decision_table.errors import DecisionTableError
 

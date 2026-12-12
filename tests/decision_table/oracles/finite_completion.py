@@ -44,7 +44,8 @@ from mountainash.relations import relation
 from mountainash_rules.core.aggregate import AggregateOp
 from mountainash_rules.core.constants import MatchStrategy
 from mountainash_rules.decision_table.prevalidate import ValidatedRules
-from mountainash_rules.decision_table.table import DecisionTable, outcome_field
+from mountainash_rules.core.strategies import outcome_field
+from mountainash_rules.decision_table.table import DecisionTable
 from mountainash_rules.engines.filter.engine import ExpressionRulesEngine
 
 OMITTED = object()
