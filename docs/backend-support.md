@@ -92,7 +92,8 @@ from that limit.
 
 ```bash
 POLARS_MAX_THREADS=2 hatch run test:test-target tests/core tests/filter tests/decision_table \
-    tests/context_validation tests/test_public_api.py tests/test_backend_purity.py -q --no-cov
+    tests/context_validation tests/test_public_api.py tests/test_backend_purity.py tests/strategies \
+    -q --no-cov
 ```
 
 Choose backends with `--backends polars`, `--backends ibis-duckdb` or `--backends all`.

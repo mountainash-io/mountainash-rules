@@ -57,12 +57,12 @@ ValidatedRules ()
 
 - declared columns exist and have the declared types, and the metadata's fields and dimensions agree with each other;
 - rule identity: UUIDs are unique within each scope;
-- cells: a null in a cell is invalid unless the field declares null as its wildcard; set cells hold no null elements;
+- cells: a null in a cell is invalid unless the field declares null as its wildcard; set cells hold no null elements, and a set is either the field's wildcard marker alone or values only (`mixed_wildcard_set`); a DECIMAL value has no more decimal places than the field's declared scale (`decimal_scale_exceeded`);
 - contributions: every contribution column is present and non-null where it is needed;
 - strategy and type pairings, and one consistent interpretation of each context field;
 - duplicate and conflicting rules.
 
-It collects **every** breach. If there is any, it raises `DataContractError`; otherwise it returns `ValidatedRules(rules, source_metadata, warnings)`.
+It collects **every** breach. A schema pass reads declarations only (no data is fetched), and the data checks then run together as one Mountainash validation run, each as a named check on the dimensions the schema pass found usable. A check that cannot execute on the backend is reported as a `validation_check_error` breach naming the check, while every other check still reports. If there is any breach, `prevalidate` raises `DataContractError`; otherwise it returns `ValidatedRules(rules, source_metadata, warnings)`.
 
 ```python
 from mountainash_rules import DataContractError
@@ -86,14 +86,14 @@ null_rule_cell error 'region' is null without a null wildcard ('F1',)
 
 | `Finding` attribute | Meaning |
 |---|---|
-| `kind` | A short code such as `duplicate_uuid`, `duplicate_rule`, `conflicting_rule`, `null_rule_cell`, `null_contribution`, `unsatisfiable_rule`. |
+| `kind` | A short code such as `duplicate_uuid`, `duplicate_rule`, `conflicting_rule`, `null_rule_cell`, `null_contribution`, `mixed_wildcard_set`, `decimal_scale_exceeded`, `validation_check_error`, `unsatisfiable_rule`. |
 | `severity` | `"error"` blocks construction; `"warning"` is reported and construction continues. |
 | `detail` | A human-readable description. |
 | `rule_uuids` | The rules involved. |
 
 Two rules with the same normalised conditions are **duplicates** if their outputs are equal and **conflicts** if they differ. Both are errors, because the table could not say what the entry's value should be. `DataContractError.breaches` lists the errors; `DataContractError.warnings` lists warnings discovered at the same time.
 
-A rule that can never match, such as an empty interval or one that requires a field to be both null and equal to a value, is a *warning*: it appears in `validated.warnings`. So are two set-rule slips: an empty `SET_MEMBERSHIP` list (`empty_membership_set`, which can never match) and an empty `SET_EXCLUSION` list (`empty_exclusion_set`, which excludes nothing and so matches every concrete value). Wrong element types remain errors.
+A rule whose conditions on one field can never all hold is a *warning* (`unsatisfiable_rule`): it appears in `validated.warnings` and construction still runs. The analysis decides every contradiction its shared region intersection can settle: an empty interval, a field required to be both null and equal to a value, `EXACT` `"EU-1"` with `PREFIX` `"US-"`, a `SET_MEMBERSHIP` value removed by a `SET_EXCLUSION`, or a closed `RANGE` whose every point is excluded. A pair it cannot decide (for example two different regular expressions) is not reported, and a rule already reported for a malformed cell is not also reported unsatisfiable. Two set-rule slips are warnings too: an empty `SET_MEMBERSHIP` list (`empty_membership_set`, which can never match) and an empty `SET_EXCLUSION` list (`empty_exclusion_set`, which excludes nothing and so matches every concrete value). Wrong element types remain errors.
 
 Prevalidation is separate from the expression engine on purpose. The engine evaluates what it is given; prevalidation is where the rules table is held to account.
 
@@ -214,6 +214,6 @@ Each scope is built independently, so rules of different scopes never combine. A
 
 ## Source references
 
-- `src/mountainash_rules/decision_table/prevalidate.py` — `prevalidate`, `ValidatedRules`, `Finding`, `DataContractError`.
+- `src/mountainash_rules/decision_table/prevalidate.py`, `prevalidate_schema.py`, `prevalidate_checks.py`, `findings.py` — `prevalidate`, `ValidatedRules`, `DataContractError`; the schema pass; the check catalogue on one validation run; `Finding`. Strategy-specific checks and signatures come from the definitions in `src/mountainash_rules/core/strategies.py`.
 - `src/mountainash_rules/decision_table/build.py` — `build_decision_table`.
 - `src/mountainash_rules/decision_table/table.py` — `DecisionTable`.
