@@ -78,6 +78,7 @@ Mountainash behaviours the package still works around, each with a comment at th
 |---|---|---|
 | Mountainash backlog #366 | Integer `//` and `%` are inexact on Ibis-DuckDB for very large operands | `decision_table/masks.py`: contributor ordinals stay far below 2^53, where the arithmetic is exact |
 | Mountainash backlog #376 | Null ordering in window and sort keys differs by backend | `decision_table/stages.py`: each key is preceded by a presence flag that sorts nulls first on every backend |
+| Mountainash backlog #436 | On Ibis-DuckDB, a validation rule whose expression is rooted in NOT is reported as unknown on every row (SQL loses the brackets around NOT under IS NULL) | `decision_table/prevalidate_checks.py`: each pass condition is written as a CASE, which gives the same result for true, false and null |
 
 ## Known limits
 
