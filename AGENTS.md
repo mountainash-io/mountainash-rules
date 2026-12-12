@@ -55,7 +55,11 @@ not to a local `docs/superpowers/` directory.** (The superpowers skills default 
 
 Families own declaration checks, descriptors, metadata codecs, role-specific rule/list/context binding and admission, context representability, signature conversion and ordered-value arithmetic. These roles deliberately differ: signature conversion is not engine binding, and DATETIME context truncation is not construction flooring. `core/numeric.py` retains shared physical-source and expression mechanics.
 
-Strategies still own matching; `decision_table/fields.py` owns region interpretation, geometry, contributor coverage and bounded successor/predecessor. It delegates value arithmetic to the type family. Validation layers retain structural schema extraction, ordering and finding aggregation; matching does not invoke validation. No family accepts a match strategy or selects a region class.
+Each `MatchStrategy` is defined **once**, as one stateless `StrategyDefinition` in `core/strategies.py`, held in a private registry (`strategy_for`). A definition owns admission per role (`engine`, `table`), operand columns and shape, bind, score (the engine ternary), region (what a concrete cell means), row checks, signature normalisation, construction column plan, stored entry dimension and context outcome. The filter engine, metadata validation, prevalidation, construction and application read that definition; no `MatchStrategy` branching exists outside the definitions and their registry, except the two metadata shape checks in `core/dimension.py` (RANGE needs both endpoint fields, CONTEXT_REGEX needs `regex_pattern`), which run before a definition can be consulted. `core/lowering.py` is the per-row cell vocabulary construction consumes (`Bounds`, `AnyValue`, `Members`, `Matches`, `Outcome`, `Negation`, `Unsatisfiable`, ...); `core/regions.py` is the membership analysis over concrete values (`Interval`, `ValueSet`, `Pattern`, `Condition`, `Null`, `NotNull`, `Everything`, `Unknown`; `contains`, `intersect`, `is_empty`). `Unknown` is never treated as empty, so analysis never warns on an undecidable pair. `core/errors.py` holds `StrategyError(ValueError)`, which `decision_table` re-raises as `DecisionTableError`.
+
+`decision_table` keeps **physicalisation** only: grouping, cuts, pieces, coverage, masks and entries (`fields.py` field families `OrderedField`, `UnorderedField`, `TruthyField`, with contributor coverage and bounded successor/predecessor, delegating value arithmetic to the type family), plus prevalidation's schema pass and its check catalogue, which runs as one unkeyed Mountainash `ValidationRunner` run. Validation layers retain structural schema extraction, ordering and finding aggregation; matching does not invoke validation. No family accepts a match strategy or selects a region class. Construction does no satisfiability pruning: `unsatisfiable_rule` is a warning only, and an entry whose cells on one field cannot all hold still matches contexts that leave that field unknown (a missing or null context value scores 0).
+
+Two temporal roles are deliberately preserved, not reconciled: engine rule binding keeps a sub-unit authored DATETIME value, construction floors it to the declared unit (regions take a `role`).
 
 ### Ternary match logic
 
@@ -90,7 +94,7 @@ Per-dimension match values use signed-integer ternary encoding: **1 = match, 0 =
 
 | # | Layer | Module(s) | Contract |
 |---|---|---|---|
-| 1 | Prevalidation | `prevalidate.py`, `strategies.py`, `fields.py` | `prevalidate(rules: Relation, metadata) -> ValidatedRules(rules, source_metadata, warnings)`; blocking breaches raise `DataContractError(breaches, warnings)`; `Finding(kind, severity, detail, rule_uuids)` |
+| 1 | Prevalidation | `prevalidate.py`, `prevalidate_schema.py`, `prevalidate_checks.py`, `findings.py` (strategy knowledge in `core/strategies.py`) | `prevalidate(rules: Relation, metadata) -> ValidatedRules(rules, source_metadata, warnings)`; blocking breaches raise `DataContractError(breaches, warnings)`; `Finding(kind, severity, detail, rule_uuids)`. A schema pass (no execution) yields named schema findings and a per-dimension soundness map; one unkeyed `ValidationRunner` run then executes the named row and relation checks, for sound dimensions only. A check that fails to execute is a blocking `validation_check_error`. Owner-approved kinds: `mixed_wildcard_set` (a set mixing the declared marker with values), `decimal_scale_exceeded` (a DECIMAL rule value finer than the declared scale), and `unsatisfiable_rule` warnings for every contradiction the shared region `intersect` decides |
 | 2 | Construction | `build.py`, `stages.py`, `masks.py`, `folds.py`, `table.py` | `build_decision_table(validated, *, checkpoint=...) -> DecisionTable`; staged a–f relational construction under a Mountainash `materialization_scope`; contributor bitmasks in dynamic 63-bit words; `entry_sources(scope, entry_sources_id, source_uuid)` stores membership; SUM/MIN/MAX folds per output |
 | 3 | Post-validation | — | deferred |
 | 4 | Application | `apply.py` | `DecisionTable.match(contexts, scopes=None) -> MatchOperation`; `.fetch() -> MatchResult(matches)` with one record per matching entry per request (`request_id`, `scope`, `entry_id`, `entry_sources_id`, `specificity`, condition columns, outputs); no validation, rank filtering or folding; backend errors re-raised as `DecisionTableError` |
@@ -110,7 +114,7 @@ No module under `src/mountainash_rules/` may import `polars`, `ibis`, `narwhals`
 
 ## Match Strategies
 
-`MatchStrategy` is a lowercase `StrEnum`, compiled in `core/compiler.py` (DecisionTable construction lowers each rule cell through `decision_table/strategies.py`):
+`MatchStrategy` is a lowercase `StrEnum`. Each member has one `StrategyDefinition` in `core/strategies.py` (see "Orthogonal type, strategy and region ownership"); the filter engine scores through it (`core/compiler.py` only assembles the dimension ternaries) and DecisionTable prevalidation and construction lower cells through it:
 
 | Strategy | Rule column format | Notes |
 |---|---|---|
@@ -125,7 +129,7 @@ No module under `src/mountainash_rules/` may import `polars`, `ibis`, `narwhals`
 | `presence` | `IS_NULL` / `IS_NOT_NULL` / wildcard | see the null model |
 | `outcome` | int8 ternary | context supplies the computed ternary |
 
-**Adding a strategy:** add the enum value in `core/constants.py`, validation in `core/dimension.py`, its `match` arm in `core/compiler.py`, a strategy class in `decision_table/strategies.py` (prevalidation, construction), and tests in `tests/core/test_compiler.py` and `tests/decision_table/`.
+**Adding a strategy:** (1) add the enum value in `core/constants.py`; (2) write one `StrategyDefinition` in `core/strategies.py` and register it: admission per role, operand columns and shape, bind, score, region, checks, signature, column plan, entry dimension and context outcome as the strategy needs them (reuse the helpers and `core/lowering.py` cells of an existing definition; if the comparison is not a region the field families can cut, store it as an int8 outcome column the way patterns are); (3) add its cases to `tests/strategies/cases.py` (and its field and sample rules to `tests/strategies/strategy_fields.py`): the conformance suite then runs region↔score agreement, admission, signature soundness, intersection soundness and engine/table agreement over every registered definition on both backends; (4) add tests in `tests/core/test_compiler.py` and `tests/decision_table/` only for behaviour the suite does not cover. A new strategy needs no change to the compiler, the metadata validator, `hit_policy`, `build`, `stages`, `apply` or prevalidation: they read the definition.
 
 ## Package Structure
 
@@ -139,7 +143,12 @@ src/mountainash_rules/
 │   ├── type_families.py         # seven stateless type owners; declaration/configuration passed per call
 │   ├── aggregate.py             # Aggregate, AggregateOp (SUM/MIN/MAX output folds)
 │   ├── metadata_tables.py       # five flat metadata relations and canonical markers
-│   ├── compiler.py              # DimensionCompiler (ternary expressions, filter engine)
+│   ├── compiler.py              # DimensionCompiler (assembles ternary expressions for the filter engine)
+│   ├── strategies.py            # StrategyDefinition per MatchStrategy, private registry, shared binding helpers
+│   ├── lowering.py              # per-row cell vocabulary for construction (Bounds, AnyValue, Members, Matches, ...)
+│   ├── regions.py               # membership analysis: Interval, ValueSet, Pattern, Condition, contains/intersect/is_empty
+│   ├── errors.py                # StrategyError
+│   ├── schema_admission.py      # does a schema dtype admit a rule column (prevalidation and row checks)
 │   ├── context.py               # context value extraction and binding expressions
 │   ├── numeric.py               # shared physical-source, decimal, marker and set-canonicalization leaves
 │   ├── set_wildcard.py          # set-dimension marker predicates
@@ -150,9 +159,11 @@ src/mountainash_rules/
 │   └── filter/
 │       └── engine.py            # ExpressionRulesEngine (evaluate / explain / evaluate_batch)
 └── decision_table/              # depends on core and engines/filter
-    ├── prevalidate.py           # layer 1: prevalidate, ValidatedRules, Finding, DataContractError
-    ├── fields.py                # field families and the shared region vocabulary
-    ├── strategies.py            # one class per strategy, lowering cells into regions
+    ├── prevalidate.py           # layer 1: prevalidate, ValidatedRules, DataContractError
+    ├── prevalidate_schema.py    # schema pass: named schema checks, soundness map, identity gate
+    ├── prevalidate_checks.py    # check catalogue on one ValidationRunner run; mapping, suppression
+    ├── findings.py              # Finding
+    ├── fields.py                # field families (OrderedField, UnorderedField, TruthyField): cuts, pieces, coverage
     ├── stages.py                # construction stages a–f
     ├── masks.py                 # contributor membership as 63-bit words
     ├── folds.py                 # contribution folds
@@ -168,7 +179,7 @@ Dependency direction is one-way: `core` never imports from `engines/` or `decisi
 
 ## Build/Test/Lint Commands
 
-- **Release gate (~11 min):** `POLARS_MAX_THREADS=2 hatch run test:test-target tests/core tests/filter tests/decision_table tests/context_validation tests/test_public_api.py tests/test_backend_purity.py -q --no-cov`
+- **Release gate (~11 min):** `POLARS_MAX_THREADS=2 hatch run test:test-target tests/core tests/filter tests/decision_table tests/context_validation tests/test_public_api.py tests/test_backend_purity.py tests/strategies -q --no-cov` (`tests/strategies` is the strategy conformance suite)
 - **Tests (quick):** `hatch run test:test-quick`
 - **Tests (coverage):** `hatch run test:test`
 - **Single test:** `hatch run test:test-target tests/test_file.py::TestClass::test_name`

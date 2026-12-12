@@ -267,6 +267,11 @@ batch.for_context("B")     # a RuleResult for one context
 
 `min`, `max` and `range` need a numeric or temporal field. FLOAT fields cannot be ordered; use DECIMAL. The string strategies need a STR field. Patterns use Mountainash `str.regex_contains`.
 
+Two authoring rules apply to rules that feed a `DecisionTable` (the filter engine evaluates what it is given and does not enforce them; `prevalidate` reports a breach, see Layer 1 below):
+
+- A set cell is either the field's wildcard marker alone (a don't-care) or values only. A list that mixes the marker with values, such as `["*", "EU"]`, is rejected as `mixed_wildcard_set`, because the filter engine would read it as the set `{"EU"}` while a table would read it as the wildcard.
+- A DECIMAL rule value (a scalar cell, a `range`/`min`/`max` endpoint or a set element) may have no more decimal places than the field's declared `scale`. A finer value such as `Decimal("1.005")` on a scale-2 field is rejected as `decimal_scale_exceeded`; change the rule to the field's scale, or declare a finer scale. Declared markers are exempt. Context values are still reduced to the scale when bound.
+
 ```python
 # A truthy field: its mapping gives each value (including None) a ternary outcome.
 ContextField(name="vip", data_type=DataType.STR, truthy={"yes": 1, "no": -1, None: -1})
@@ -406,7 +411,7 @@ rules = pl.DataFrame({
 validated = prevalidate(relation(rules), metadata)   # ValidatedRules(rules, source_metadata, warnings)
 ```
 
-`prevalidate` captures the rules once and checks declared columns and types, UUID and scope identity, field interpretation, contribution data and strategy/type pairings. It collects every breach. Errors raise `DataContractError`:
+`prevalidate` captures the rules once and checks declared columns and types, UUID and scope identity, field interpretation, contribution data and strategy/type pairings. It collects every breach: a schema pass reads declarations only, then the data checks run together as one Mountainash validation run. Errors raise `DataContractError`:
 
 ```python
 from mountainash_rules import DataContractError
@@ -421,7 +426,9 @@ except DataContractError as error:
     error.warnings    # non-blocking findings found at the same time
 ```
 
-Rules with the same normalized conditions are duplicates (same outputs) or conflicts (different outputs); both block construction, as do duplicate UUIDs within a scope, invalid contributions, and incompatible interpretations of one field. A rule that can never match, or that combines `IS_NULL` with a concrete value on one field, is a warning in `validated.warnings`; construction continues. A `Finding` has `kind`, `severity`, `detail` and `rule_uuids`.
+Rules with the same normalized conditions are duplicates (same outputs) or conflicts (different outputs); both block construction, as do duplicate UUIDs within a scope, invalid contributions, and incompatible interpretations of one field. Three further blocking kinds guard cell values: `mixed_wildcard_set` (a set that mixes the declared wildcard marker with values), `decimal_scale_exceeded` (a DECIMAL rule value with more decimal places than the field's declared scale) and `validation_check_error` (a check could not execute on the backend; the detail names the check and the backend error, and every other check still reports).
+
+A rule whose conditions on one field can never all hold is a warning (`unsatisfiable_rule`) in `validated.warnings`; construction continues and still builds the rule's entries. The warning covers every contradiction the analysis can decide, not only an empty interval: for example `exact` `"EU-1"` with `prefix` `"US-"` on one field, a `set_membership` value that the same field's `set_exclusion` removes, a closed `range` whose every point is excluded, or `IS_NULL` with a concrete value. Where two conditions cannot be decided exactly (for example two different regular expressions), nothing is reported. A rule already reported for a malformed cell is not also reported unsatisfiable. A `Finding` has `kind`, `severity`, `detail` and `rule_uuids`.
 
 ### Layer 2 — Build
 
