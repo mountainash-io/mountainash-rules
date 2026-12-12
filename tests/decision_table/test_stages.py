@@ -11,7 +11,7 @@ from mountainash.relations import Relation
 
 from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.decision_table import fields, stages, strategies
+from mountainash_rules.decision_table import fields, stages
 from mountainash_rules.decision_table.errors import DecisionTableError
 from mountainash_rules.decision_table.stages import (
     Boundaries,
@@ -331,7 +331,7 @@ def test_pattern_dimensions_read_only_the_distinct_pattern_count(backend_name, m
     assert counted == ["count_rows"]
 
 
-@pytest.mark.parametrize("module", [fields, strategies, stages], ids=lambda module: module.__name__)
+@pytest.mark.parametrize("module", [fields, stages], ids=lambda module: module.__name__)
 def test_construction_modules_never_extract_rows_or_import_a_backend(module):
     source = Path(module.__file__).read_text()
     forbidden_calls = re.findall(

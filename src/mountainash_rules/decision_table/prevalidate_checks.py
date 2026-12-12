@@ -18,16 +18,15 @@ from dataclasses import dataclass, replace
 
 import mountainash.expressions as ma
 from mountainash.expressions import BaseExpressionAPI
-from mountainash.relations import concat
+from mountainash.relations import relation
 from mountainash.validation import RelationRule, RowRule, ValidationRunner
 
+from mountainash_rules.core import regions
 from mountainash_rules.core.dimension import Dimension, DimensionsMetadata
 from mountainash_rules.core.strategies import strategy_for
 from mountainash_rules.core.type_families import type_family
-from mountainash_rules.decision_table.fields import BOUND_SCOPE, BOUND_UUID, SOURCE_UUID
 from mountainash_rules.decision_table.findings import Finding
 from mountainash_rules.decision_table.prevalidate_schema import outputs_admitted
-from mountainash_rules.decision_table.strategies import unsatisfiable_rules
 
 logger = logging.getLogger("mountainash.relations.execution")
 
@@ -91,7 +90,7 @@ def _uuids(values: t.Iterable[t.Any]) -> tuple[t.Any, ...]:
 
 
 def _freeze(value: t.Any) -> t.Any:
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         return tuple(_freeze(item) for item in value)
     if isinstance(value, dict):
         return tuple(sorted((key, _freeze(item)) for key, item in value.items()))
@@ -322,25 +321,81 @@ def _conflicting_rule_plan(
     return plan, tuple(condition_keys)
 
 
+_NO_REGION = (ValueError, TypeError, ArithmeticError, AttributeError)
+"""Errors a malformed authored cell can raise while its region is built; such a cell is ``Unknown``, never a finding."""
+
+
+def _empty_reason(
+    dims: list[Dimension], cells: list[tuple[t.Any, ...]], view: regions.FamilyView
+) -> str | None:
+    """Why the conditions on one context field cannot all hold, or ``None`` when they can or cannot be decided."""
+    found: list[regions.Region] = []
+    for dim, cell in zip(dims, cells, strict=True):
+        try:
+            found.append(strategy_for(dim.match_strategy).region(dim, cell, "table"))
+        except _NO_REGION:
+            found.append(regions.Unknown())
+    if regions.is_empty(regions.intersect(found, view), view) is not True:
+        return None
+    null = any(isinstance(region, regions.Null) for region in found)
+    presence = (regions.Null, regions.NotNull, regions.Everything)  # presence tests are not concrete conditions
+    concrete = any(not isinstance(region, presence) for region in found)
+    return "both null and concrete" if null and concrete else "conflicting conditions"
+
+
+def unsatisfiable_groups(
+    rows: t.Iterable[t.Mapping[str, t.Any]], dims: t.Sequence[Dimension]
+) -> list[tuple[str, str, set[tuple[t.Any, t.Any]]]]:
+    """``(context field, reason, {(scope, uuid), ...})`` for rules whose conditions on a field cannot all hold.
+
+    ``rows`` carry the scope and UUID (``__scope``, ``__uuid``) and every operand column of ``dims``.  Rules
+    are compared by the null-safe tuple of their authored cells on the field (``None`` equals ``None``), so
+    each distinct tuple is decided once and every rule sharing it is reported.  The decision is the
+    intersection of the table-role regions of the strategy definitions; ``Unknown`` is never reported.
+    """
+    by_field: dict[str, list[Dimension]] = {}
+    for dim in dims:
+        by_field.setdefault(dim.context_field, []).append(dim)
+    rows = list(rows)
+    found: list[tuple[str, str, set[tuple[t.Any, t.Any]]]] = []
+    for field, field_dims in by_field.items():
+        columns = [strategy_for(dim.match_strategy).operand_columns(dim) for dim in field_dims]
+        view = regions.family_view(field_dims[0].field)
+        reasons: dict[t.Any, str | None] = {}
+        failing: dict[str, set[tuple[t.Any, t.Any]]] = {}
+        for row in rows:
+            cells = [tuple(row[column] for column in names) for names in columns]
+            key = _freeze(cells)
+            if key not in reasons:
+                reasons[key] = _empty_reason(field_dims, cells, view)
+            if (reason := reasons[key]) is not None:
+                failing.setdefault(reason, set()).add((row[_SCOPE], row[_UUID]))
+        found.extend((field, reason, rules) for reason, rules in failing.items())
+    return found
+
+
 def _unsatisfiable_plan(metadata: DimensionsMetadata, dims: list[Dimension]) -> t.Callable[[t.Any], t.Any]:
-    def plan(relation: t.Any) -> t.Any:
-        bound = relation.filter(ma.col(metadata.uuid_column).is_not_null()).with_columns(
-            _scope_expression(metadata).alias(BOUND_SCOPE), ma.col(metadata.uuid_column).alias(BOUND_UUID)
+    operand_columns = list(
+        dict.fromkeys(column for dim in dims for column in strategy_for(dim.match_strategy).operand_columns(dim))
+    )
+
+    def plan(source: t.Any) -> t.Any:
+        rows = (
+            source.filter(ma.col(metadata.uuid_column).is_not_null())
+            .select(
+                _scope_expression(metadata).alias(_SCOPE),
+                ma.col(metadata.uuid_column).alias(_UUID),
+                *(ma.col(column) for column in operand_columns),
+            )
+            .to_dicts()
         )
-        parts = [
-            rules.select(
-                ma.lit(field).alias("__group"),
-                ma.lit(reason).alias("__reason"),
-                ma.lit(index).alias("__part"),
-                ma.col(SOURCE_UUID).alias(_UUID),
-            )
-            for index, (field, reason, rules) in enumerate(unsatisfiable_rules(bound, dims))
+        evidence = [
+            (field, reason, scope, uuid)
+            for field, reason, rules in unsatisfiable_groups(rows, dims)
+            for scope, uuid in sorted(rules, key=repr)
         ]
-        if not parts:
-            return bound.filter(ma.lit(False)).select(
-                ma.lit("").alias("__group"), ma.lit("").alias("__reason"), ma.lit(0).alias("__part"), ma.col(BOUND_UUID).alias(_UUID)
-            )
-        return parts[0] if len(parts) == 1 else concat(parts)
+        group, reason, scope, uuid = (list(column) for column in zip(*evidence, strict=True)) if evidence else ([], [], [], [])
+        return relation({"__group": group, "__reason": reason, _SCOPE: scope, _UUID: uuid})
 
     return plan
 
@@ -384,7 +439,7 @@ def build_catalogue(
             builder.relation(
                 "unsatisfiable_rule",
                 _unsatisfiable_plan(metadata, dims),
-                CheckMeta("unsatisfiable_rule", "{__group!r}: {__reason}", "warning", group_key=("__group", "__reason", "__part")),
+                CheckMeta("unsatisfiable_rule", "{__group!r}: {__reason}", "warning", group_key=("__group", "__reason")),
             )
     return Catalogue(tuple(builder.rules), builder.meta)
 

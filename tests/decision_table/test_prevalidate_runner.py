@@ -147,7 +147,7 @@ def test_unsatisfiable_check_is_in_the_catalogue_and_failures_are_isolated(backe
     def boom(*args, **kwargs):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(pc, "unsatisfiable_rules", boom)
+    monkeypatch.setattr(pc, "unsatisfiable_groups", boom)
     error = _error(backend_name, data, metadata)
     kinds = [f.kind for f in error.breaches]
     assert "validation_check_error" in kinds and "duplicate_uuid" in kinds  # the other checks still report
