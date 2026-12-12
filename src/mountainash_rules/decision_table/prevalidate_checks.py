@@ -132,8 +132,8 @@ class _Builder:
         check_id = self._unique(kind if column is None else f"{kind}::{column}", tag)
         fields = list(dict.fromkeys([*self.identity_fields, *([evidence_column] if evidence_column else [])]))
         invalid = invalid.fill_null(False)
-        # A RowRule passes where its expression is true.  ``~invalid`` is not used: the runner's outcome
-        # column reads a root NOT as unknown on Ibis-DuckDB (all rows "unknown"), a CASE does not.
+        # A RowRule passes where its expression is true. Mountainash #436: ``~invalid`` is not used because on
+        # Ibis-DuckDB the runner's outcome column reads a NOT-rooted rule as unknown on every row; a CASE does not.
         passes = ma.when(invalid).then(ma.lit(False)).otherwise(ma.lit(True))
         self.rules.append(RowRule(id=check_id, expr=passes, fields=fields or None, severity=_RUNNER_SEVERITY[severity]))
         self.meta[check_id] = CheckMeta(kind, detail, severity, evidence_column=evidence_column, column=column, context_field=context_field)
