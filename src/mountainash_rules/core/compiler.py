@@ -68,7 +68,7 @@ def rule_binding_expressions(
                 else:
                     payload, _ = type_family(dim.data_type).bind_rule(dim.field, raw, source_dtype, wildcard)
                     if dim.match_strategy is MatchStrategy.REGEX:
-                        payload = ma.when(wildcard).then("").otherwise(payload)
+                        payload = ma.when(wildcard).then(ma.lit("")).otherwise(payload)
             value_name, state_name = rule_binding_names(dim, endpoint)
             columns.extend([payload.alias(value_name), wildcard.alias(state_name)])
     return columns
