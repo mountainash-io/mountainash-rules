@@ -77,16 +77,16 @@ def context_binding_expressions(
     )
     origin = (
         ma.when(~supplied)
-        .then("omitted")
+        .then(ma.lit("omitted"))
         .when(marker)
-        .then("dont_care")
+        .then(ma.lit("dont_care"))
         .when(raw.is_null())
-        .then("null")
+        .then(ma.lit("null"))
         .when(absent)
-        .then("native_missing")
+        .then(ma.lit("native_missing"))
         .when(invalid)
-        .then("invalid")
-        .otherwise("concrete")
+        .then(ma.lit("invalid"))
+        .otherwise(ma.lit("concrete"))
     )
     name = dim.dimension_name
     return [
