@@ -24,11 +24,11 @@ Every stage is a function over Mountainash relations, so all of it runs on the b
 
 ## Regions and field families
 
-Strategies and field families split the work between *what a rule cell means* and *how a field is cut*.
+Strategy definitions, regions and field families split the work between *what a rule cell means* and *how a field is cut*.
 
-A **region** is the semantic description of what one rule cell covers on one field: a `point`, an `interval`, `everything`, a union of `members`, a `negation`, a pattern `matches`, or an `outcome`. A **strategy class** (`decision_table/strategies.py`, one per `MatchStrategy`) lowers a rule cell into a region; prevalidation uses the same lowering and reports `Unsatisfiable` regions (for example an interval whose minimum exceeds its maximum).
+Each `MatchStrategy` has one **strategy definition** (`core/strategies.py`), which both engines and prevalidation read. Two vocabularies come from it. The **lowered cell** (`core/lowering.py`) is what construction consumes: a rule cell lowered into a `point`, `bounds` (a closed interval), `any_value`, a union of `members`, a `negation`, a pattern `matches`, or an `outcome`, whose operands are Mountainash expressions over the rules relation. A **region** (`core/regions.py`) is the analysis view of the same cell over concrete values plus explicit null: `Interval`, `ValueSet`, `Pattern`, `Condition`, `Null`, `NotNull`, `Everything` or `Unknown`. Prevalidation intersects the regions of one rule's conditions on one field (`intersect`, `is_empty`) to raise `unsatisfiable_rule` warnings; `Unknown` is never treated as empty, so a pair that cannot be decided produces no warning. Construction does not prune: it emits what the lowered cells cover, so an entry whose conditions on one field cannot all hold still exists and still matches a context that leaves that field unknown. Only a same-column contradiction, such as an interval whose minimum exceeds its maximum (`Unsatisfiable`), produces no cells.
 
-A **field family** (`decision_table/fields.py`) interprets regions for one field type:
+A **field family** (`decision_table/fields.py`) interprets lowered cells for one field type:
 
 | Family | Types | Cutting |
 |---|---|---|
@@ -36,11 +36,11 @@ A **field family** (`decision_table/fields.py`) interprets regions for one field
 | `UnorderedField` | `STR`, `BOOL` | one piece per value that a scope's rules name, plus one wildcard piece |
 | `TruthyField` | patterns, `TRUTHY`, `PRESENCE`, `OUTCOME` | an int8 required ternary outcome per condition |
 
-Region operands are either Python values (for semantic tests) or Mountainash expressions over the rules relation (for construction). Families never inspect values beyond validity checks, so both share one code path.
+Lowered operands are either Python values (for semantic tests) or Mountainash expressions over the rules relation (for construction). Families never inspect values beyond validity checks, so both share one code path.
 
 ## Column plans
 
-Stage a binds the rules into one **column plan** per column group of `entries`:
+Stage a binds the rules into one **column plan** per column group of `entries`. Each definition's `column_plan` says which kind its dimension contributes (positive, negation, ternary or pattern) and the lowered cell for it; stage a only groups positive plans by field in layout order and computes cuts:
 
 - a *positive* column per field: `<field>__lo` and `<field>__hi` for ordered fields, `<field>` for unordered ones. `EXACT`, `SET_MEMBERSHIP`, `RANGE`, `MIN` and `MAX` dimensions that share a field are conjoined into this one plan;
 - a *negation* column per `NOT_EQUAL` or `SET_EXCLUSION` dimension, holding its authored value or list, or the field's wildcard;
@@ -146,13 +146,14 @@ Backend errors raised during application are wrapped as `DecisionTableError`, un
 
 - Construction receives no context; application receives no rules.
 - No module imports Polars, Ibis, Narwhals or PyArrow directly (`tests/test_backend_purity.py`).
-- A change to a strategy must change `core/compiler.py` (engine), `decision_table/strategies.py` (lowering) and their tests together; the finite-completion oracle in `tests/decision_table/oracles/` judges built tables against the expression engine on a finite grid.
+- A change to a strategy is one change to its definition in `core/strategies.py` (admission, binding and score for the engine, region, checks, signature, column plan, stored entry dimension and context outcome) and its cases in `tests/strategies/cases.py`; the conformance suite checks the definition against itself on both backends, and the finite-completion oracle in `tests/decision_table/oracles/` judges built tables against the expression engine on a finite grid.
 - `entry_metadata` must remain a function of `source_metadata` and `pattern_conditions` only.
 
 ## Source references
 
 - `src/mountainash_rules/decision_table/stages.py` — construction stages a–f.
-- `src/mountainash_rules/decision_table/fields.py`, `strategies.py` — regions, field families, strategy lowering.
+- `src/mountainash_rules/core/strategies.py`, `lowering.py`, `regions.py`, `errors.py` — strategy definitions and registry, lowered cells, analysis regions, `StrategyError`.
+- `src/mountainash_rules/decision_table/fields.py` — field families (cuts, pieces, coverage).
 - `src/mountainash_rules/decision_table/masks.py`, `folds.py` — contributor words and folds.
 - `src/mountainash_rules/decision_table/table.py` — `DecisionTable`, `derive_entry_metadata`.
 - `src/mountainash_rules/decision_table/apply.py` — application.
