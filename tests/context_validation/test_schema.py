@@ -10,6 +10,7 @@ from decimal import Decimal
 import polars as pl
 import pytest
 from mountainash import DecimalDtype, MountainashDtype
+from mountainash.core.dtypes import SchemaTypeStatus, TimestampDtype
 from mountainash.relations import Relation
 from pydantic import AwareDatetime, Field, NaiveDatetime, create_model
 
@@ -202,3 +203,26 @@ def test_relation_input_matches_class_input_on_both_backends(backend_name):
     bad = context_relation(backend_name, pl.DataFrame({**MATCHING_DATA, "region": [1, 2]}))
     with pytest.raises(ValueError, match=r"field 'region'"):
         check_context_schema(bad, metadata(REGION, LEVEL))
+
+
+@pytest.mark.parametrize(
+    ("dtype", "timezone"),
+    [
+        (TimestampDtype(), "utc"),
+        (TimestampDtype(precision=6), "utc"),
+        (TimestampDtype(precision=6), "naive"),
+        (TimestampDtype(timezone_aware=True, timezone=SchemaTypeStatus.UNKNOWN), "utc"),
+        (TimestampDtype(timezone_aware=False, timezone=SchemaTypeStatus.UNKNOWN), "naive"),
+    ],
+    ids=["all-unknown", "unknown-awareness-utc", "unknown-awareness-naive", "unknown-zone", "unknown-naive-zone"],
+)
+def test_unknown_timestamp_parameters_leave_unit_and_timezone_unchecked(dtype, timezone):
+    """A schema that does not say a unit or awareness makes no claim, so it cannot mismatch.
+
+    Backends always report these parameters; only a caller-built schema mapping carries UNKNOWN.
+    """
+    declared = ContextField(name="at", data_type="datetime", datetime_unit="us", timezone=timezone)
+    schema = {"request_id": MountainashDtype.I64, "at": dtype}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        check_context_schema(schema, metadata(declared))

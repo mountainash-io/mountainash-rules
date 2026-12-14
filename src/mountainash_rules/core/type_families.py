@@ -137,8 +137,8 @@ class TypeFamily:
     ) -> tuple[BaseExpressionAPI, BaseExpressionAPI]:
         source_dtype = dtype_family(source_dtype)
         if source_dtype not in self._scalar_dtypes:
-            return ma.lit(None).cast(self.value_dtype(field)), ~inactive
-        invalid = ~inactive & self._invalid_rule_value(raw, source_dtype)
+            return ma.lit(None).cast(self.value_dtype(field)), ~inactive  # type: ignore[operator]  # Mountainash #455
+        invalid = ~inactive & self._invalid_rule_value(raw, source_dtype)  # type: ignore[operator]  # Mountainash #455
         payload = ma.when(inactive | invalid).then(None).otherwise(raw)
         if self._rule_cast is not None:
             payload = payload.cast(self._rule_cast)
@@ -161,7 +161,7 @@ class TypeFamily:
     ) -> tuple[BaseExpressionAPI, BaseExpressionAPI]:
         # Availability is supplied by the caller, never inferred from a cast value.
         payload = (
-            ma.when(~present)
+            ma.when(~present)  # type: ignore[operator]  # Mountainash #455
             .then(ma.lit(None))
             .otherwise(raw)
             .cast(self.value_dtype(field))
@@ -442,7 +442,7 @@ class DecimalFamily(TypeFamily):
         self, field: ContextField, value: BaseExpressionAPI, direction: int
     ) -> BaseExpressionAPI:
         step = ma.lit(self.step(field) * direction, dtype=self.decimal_dtype(field))
-        return (value + step).cast(self.decimal_dtype(field), rounding=field.rounding)
+        return (value + step).cast(self.decimal_dtype(field), rounding=field.rounding)  # type: ignore[operator]  # Mountainash #455
 
     def _validate_field_decimal(self, field: ContextField) -> None:
         if not _valid_precision(field):
@@ -461,11 +461,11 @@ class DecimalFamily(TypeFamily):
     def decimal_dtype(
         self, declaration: ContextField | Aggregate
     ) -> DecimalDtype | None:
-        return (
-            DecimalDtype(declaration.precision, declaration.scale)
-            if declaration.precision is not None
-            else None
-        )
+        if declaration.precision is None:
+            return None
+        if declaration.scale is None:
+            raise ValueError("DECIMAL declarations require precision and scale together")
+        return DecimalDtype(declaration.precision, declaration.scale)
 
     def format(self, value: t.Any) -> str:
         return format(value, "f")
@@ -489,7 +489,7 @@ class DecimalFamily(TypeFamily):
         )
         # Safe conversion's zero is internal; it must never become a business value.
         payload = (
-            ma.when(inactive | operand.invalid).then(None).otherwise(operand.value)
+            ma.when(inactive | operand.invalid).then(None).otherwise(operand.value)  # type: ignore[operator]  # Mountainash #455
         )
         return payload, operand.invalid
 
@@ -512,7 +512,7 @@ class DecimalFamily(TypeFamily):
         *,
         source_name: str,
     ) -> tuple[BaseExpressionAPI, BaseExpressionAPI]:
-        return self._bind_decimal(field, raw, source_dtype, ~present)
+        return self._bind_decimal(field, raw, source_dtype, ~present)  # type: ignore[operator]  # Mountainash #455
 
     def admits_engine_element(self, dtype: t.Any) -> bool:
         return isinstance(dtype, DecimalDtype)

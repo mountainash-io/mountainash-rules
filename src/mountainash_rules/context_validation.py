@@ -48,13 +48,13 @@ import datetime as dt
 import types
 import typing as t
 import warnings
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from decimal import Decimal
 from functools import reduce
 
 import mountainash.expressions as ma
 from mountainash import DecimalDtype, MountainashDtype
-from mountainash.core.dtypes import ListDtype, TimestampDtype
+from mountainash.core.dtypes import ListDtype, SchemaTypeStatus, TimestampDtype
 from mountainash.relations import Relation
 from pydantic import AwareDatetime, BaseModel, NaiveDatetime, TypeAdapter
 
@@ -98,15 +98,25 @@ class _Shape:
     scale: int | None = None
     unit: str | None = None
     timezone: str | None = None  # naive | utc | other | aware (offset unknown)
-    adapter: TypeAdapter | None = None  # validates one element/value of a pydantic annotation
+    adapter: TypeAdapter[t.Any] | None = None  # validates one element/value of a pydantic annotation
 
 
-def _timezone_kind(aware: bool, name: t.Any) -> str:
+def _timezone_kind(aware: bool | SchemaTypeStatus, name: str | SchemaTypeStatus | None) -> str | None:
+    """The timezone claim of a timestamp schema; None when the schema does not say."""
+    if isinstance(aware, SchemaTypeStatus):
+        return None
     if not aware:
         return "naive"
-    if name is None:
-        return "aware"  # the backend reports no offset
-    return "utc" if str(name).upper() in _UTC_NAMES else "other"
+    if name is None or isinstance(name, SchemaTypeStatus):
+        return "aware"  # no offset is reported
+    return "utc" if name.upper() in _UTC_NAMES else "other"
+
+
+def _timestamp_unit(precision: int | SchemaTypeStatus) -> str | None:
+    """The unit claim of a timestamp schema; None when the schema does not say."""
+    if isinstance(precision, SchemaTypeStatus):
+        return None
+    return _TIMESTAMP_UNITS.get(precision, f"precision {precision}")
 
 
 def _shape_from_dtype(dtype: t.Any) -> _Shape:
@@ -120,7 +130,7 @@ def _shape_from_dtype(dtype: t.Any) -> _Shape:
             "datetime",
             repr(dtype),
             is_list,
-            unit=_TIMESTAMP_UNITS.get(dtype.precision, f"precision {dtype.precision}"),
+            unit=_timestamp_unit(dtype.precision),
             timezone=_timezone_kind(dtype.timezone_aware, dtype.timezone),
         )
     if dtype in _INT_RANGES:
@@ -162,38 +172,37 @@ def _shape_from_annotation(annotation: t.Any, metadata: t.Sequence[t.Any] = ()) 
         nullable = len(members) != len(arguments)
         if len(members) == 1:
             inner = _shape_from_annotation(members[0], metadata)
-            return _Shape(**{**inner.__dict__, "nullable": nullable or inner.nullable})
+            return replace(inner, nullable=nullable or inner.nullable)
         return _Shape("other", str(annotation), nullable=nullable)
     if origin in (list, set, frozenset, tuple, t.Sequence, t.Iterable) or annotation in (list, set, frozenset):
         arguments = t.get_args(annotation)
         element = _shape_from_annotation(arguments[0]) if arguments else _Shape("any", "Any", nullable=True)
-        return _Shape(**{**element.__dict__, "is_list": True, "nullable": False, "detail": f"list[{element.detail}]"})
-    adapter = TypeAdapter(t.Annotated[(annotation, *metadata)] if metadata else annotation)
+        return replace(element, is_list=True, nullable=False, detail=f"list[{element.detail}]")
+    adapter: TypeAdapter[t.Any] = TypeAdapter(t.Annotated[(annotation, *metadata)] if metadata else annotation)
     if origin is t.Literal:
         return _Shape(_literal_family(t.get_args(annotation)), str(annotation), nullable=False, adapter=adapter)
-    common = {"nullable": False, "adapter": adapter}
     if annotation is AwareDatetime:
-        return _Shape("datetime", detail, timezone="aware", **common)
+        return _Shape("datetime", detail, timezone="aware", nullable=False, adapter=adapter)
     if annotation is NaiveDatetime:
-        return _Shape("datetime", detail, timezone="naive", **common)
+        return _Shape("datetime", detail, timezone="naive", nullable=False, adapter=adapter)
     if not isinstance(annotation, type):
-        return _Shape("other", str(annotation), **common)
+        return _Shape("other", str(annotation), nullable=False, adapter=adapter)
     if issubclass(annotation, bool):
-        return _Shape("bool", detail, **common)
+        return _Shape("bool", detail, nullable=False, adapter=adapter)
     if issubclass(annotation, int):
-        return _Shape("int", detail, **common)
+        return _Shape("int", detail, nullable=False, adapter=adapter)
     if issubclass(annotation, float):
-        return _Shape("float", detail, **common)
+        return _Shape("float", detail, nullable=False, adapter=adapter)
     if issubclass(annotation, str):
-        return _Shape("str", detail, **common)
+        return _Shape("str", detail, nullable=False, adapter=adapter)
     if issubclass(annotation, Decimal):
         places = next((p.decimal_places for p in metadata if getattr(p, "decimal_places", None) is not None), None)
-        return _Shape("decimal", detail, scale=places, **common)
+        return _Shape("decimal", detail, scale=places, nullable=False, adapter=adapter)
     if issubclass(annotation, dt.datetime):
-        return _Shape("datetime", detail, **common)
+        return _Shape("datetime", detail, nullable=False, adapter=adapter)
     if issubclass(annotation, dt.date):
-        return _Shape("date", detail, **common)
-    return _Shape("other", detail, **common)
+        return _Shape("date", detail, nullable=False, adapter=adapter)
+    return _Shape("other", detail, nullable=False, adapter=adapter)
 
 
 def _shapes(schema_or_class: t.Any) -> dict[str, _Shape]:
@@ -340,7 +349,7 @@ def _value_checks(field: ContextField, shape: _Shape) -> dict[str, t.Any]:
             (column.eq(exact_literal(v)).fill_null(False) for v in [*(k for k in field.truthy if k is not None), *reserved]),
             ma.lit(False),
         )
-        checks["is not mapped by the field's truthy values"] = ~column.is_null() & ~mapped
+        checks["is not mapped by the field's truthy values"] = ~column.is_null() & ~mapped  # type: ignore[operator]  # Mountainash #455
         if marker is not None and marker in field.truthy:
             checks["is the reserved wildcard marker and also a mapped truthy value"] = column.eq(
                 exact_literal(marker)
@@ -385,7 +394,7 @@ def validate_contexts(
             findings.append((field, reason))
             flags[flag] = predicate.fill_null(False)
     if flags:
-        any_invalid = reduce(lambda left, right: left | right, (ma.col(flag) for flag in flags))
+        any_invalid = reduce(lambda left, right: left | right, (ma.col(flag) for flag in flags))  # type: ignore[operator]  # Mountainash #455
         rows = (
             rel.with_columns(*(expr.alias(flag) for flag, expr in flags.items()))
             .filter(any_invalid)

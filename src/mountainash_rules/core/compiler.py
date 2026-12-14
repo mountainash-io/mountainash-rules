@@ -22,7 +22,7 @@ def rule_flag_state(
     if field not in rel.columns or dtype_family(rel.schema[field]) is not MountainashDtype.BOOL:
         raise ValueError(f"Rule flag {field!r} must be an existing Boolean column")
     flag = ma.col(field)
-    return flag.fill_null(False), flag.is_null() | ((~flag).fill_null(False) & marker)
+    return flag.fill_null(False), flag.is_null() | ((~flag).fill_null(False) & marker)  # type: ignore[operator]  # Mountainash #455
 
 
 def rule_binding_expressions(
