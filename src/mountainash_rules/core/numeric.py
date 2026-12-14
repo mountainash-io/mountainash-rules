@@ -191,7 +191,7 @@ def decimal_operand(
     if rounding not in {"half_to_even", "half_away_from_zero"}:
         raise ValueError("Decimal operands require half_to_even or half_away_from_zero")
     unused = ma.lit(False) if inactive is None else inactive
-    active = ~unused
+    active = ~unused  # type: ignore[operator]  # Mountainash #455
     if source_dtype is MountainashDtype.STRING:
         invalid = (
             ~expr.str.regex_contains(_DECIMAL_TOKEN).fill_null(False)

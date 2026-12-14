@@ -59,7 +59,7 @@ from mountainash_rules.decision_table.fields import (
     family_for,
     is_expression,
 )
-from mountainash_rules.core.lowering import Outcome, Unsatisfiable
+from mountainash_rules.core.lowering import Outcome, Region, Unsatisfiable
 from mountainash_rules.core.errors import StrategyError
 from mountainash_rules.core.strategies import PlanSpec, outcome_dimension, strategy_for
 from mountainash_rules.decision_table.folds import fold_contributions
@@ -117,7 +117,20 @@ class ColumnPlan:
         """The engine dimension that reads this plan's table columns."""
         if self.role == "outcome":
             return outcome_dimension(self.name, self.family.name)
-        return strategy_for(self.dimensions[0].match_strategy).entry_dimension(self.dimensions[0])
+        entry = strategy_for(self.dimensions[0].match_strategy).entry_dimension(self.dimensions[0])
+        assert entry is not None, "a column plan's strategy stores an entry dimension"
+        return entry
+
+    def interval_columns(self) -> tuple[str, str]:
+        """The low and high columns of an interval plan."""
+        low, high = self.columns
+        return low, high
+
+    def ordered_family(self) -> OrderedField:
+        """The ordered family of an interval plan."""
+        if not isinstance(self.family, OrderedField):
+            raise DecisionTableError(f"Plan {self.name!r} is not an ordered field plan")
+        return self.family
 
 
 @dataclass(frozen=True)
@@ -206,9 +219,9 @@ def _bound_rules(validated: ValidatedRules) -> Relation:
     metadata = validated.source_metadata
     rules = check_sources(validated.rules, metadata)
     scope = ma.lit("default") if metadata.scope_column is None else ma.col(metadata.scope_column)
-    return rules.with_columns(
-        scope.alias(BOUND_SCOPE), ma.col(metadata.uuid_column).alias(BOUND_UUID)
-    )
+    uuid_column = metadata.uuid_column
+    assert uuid_column is not None, "check_sources requires the declared identity column"
+    return rules.with_columns(scope.alias(BOUND_SCOPE), ma.col(uuid_column).alias(BOUND_UUID))
 
 
 def _plan_spec(dimension: Dimension, schema: t.Mapping[str, t.Any]) -> PlanSpec:
@@ -219,7 +232,7 @@ def _plan_spec(dimension: Dimension, schema: t.Mapping[str, t.Any]) -> PlanSpec:
         raise DecisionTableError(str(exc)) from exc
 
 
-def _dimension_region(spec: PlanSpec, dimension: Dimension):
+def _dimension_region(spec: PlanSpec, dimension: Dimension) -> tuple[Field, Region]:
     family = family_for(dimension)
     region = family.interpret(spec.lowered)
     if isinstance(region, Unsatisfiable):
@@ -287,10 +300,11 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
         if kind == "positive":
             dims = positive[payload]
             parts = []
-            family = None
+            family: Field | None = None
             for index, dimension in dims:
                 family, region = _dimension_region(specs[index], dimension)
                 parts.append(family.regions(bound, region, index))
+            assert family is not None, "a positive group has at least one dimension"
             ordered = isinstance(family, OrderedField)
             columns = family.entry_columns(payload)
             add(
@@ -309,7 +323,8 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
                 [family.regions(bound, region, index)],
             )
         elif specs[index].kind == "pattern":
-            condition = region.condition
+            condition = region.condition if isinstance(region, Outcome) else None
+            assert condition is not None, "a pattern dimension interprets to an outcome carrying its condition"
             if not is_expression(condition.pattern):
                 name = dimension.dimension_name
                 add(
@@ -358,7 +373,7 @@ def stage_a_boundaries(validated: ValidatedRules, reuse: Materializer = DIRECT) 
     named: dict[str, Relation] = {}
     for plan in plans:
         if plan.kind == "interval":
-            cuts[plan.name] = plan.family.cuts(regions[plan.name])
+            cuts[plan.name] = plan.ordered_family().cuts(regions[plan.name])
         else:
             named[plan.name] = plan.family.value_pieces(regions[plan.name])
     return Boundaries(
@@ -404,7 +419,7 @@ def stage_b_pieces(boundaries: Boundaries) -> Pieces:
     by_plan: dict[str, Relation] = {}
     for plan in boundaries.plans:
         if plan.kind == "interval":
-            by_plan[plan.name] = plan.family.pieces(boundaries.cuts[plan.name], plan.columns)
+            by_plan[plan.name] = plan.ordered_family().pieces(boundaries.cuts[plan.name], plan.interval_columns())
         else:
             by_plan[plan.name] = boundaries.named_values[plan.name]
     return Pieces(by_plan)
@@ -423,7 +438,7 @@ def stage_c_coverage(boundaries: Boundaries, pieces: Pieces) -> Coverage:
         piece = pieces.by_plan[plan.name]
         dimensions = len(plan.dimensions)
         if plan.kind == "interval":
-            by_plan[plan.name] = plan.family.interval_coverage(regions, piece, plan.columns, dimensions)
+            by_plan[plan.name] = plan.ordered_family().interval_coverage(regions, piece, plan.interval_columns(), dimensions)
         else:
             by_plan[plan.name] = plan.family.value_coverage(regions, piece, dimensions).select(
                 SCOPE, SOURCE_UUID, ma.col(VALUE).alias(plan.columns[0])
@@ -549,7 +564,7 @@ def entry_ids(cells: Relation, keys: t.Sequence[str]) -> Relation:
     )
     return numbered.select(
         *cells.columns,
-        (ma.col("__rn") - 1).cast("int64").alias(ENTRY_ID),
+        (ma.col("__rn") - 1).cast("int64").alias(ENTRY_ID),  # type: ignore[attr-defined,operator]  # Mountainash #455
     )
 
 

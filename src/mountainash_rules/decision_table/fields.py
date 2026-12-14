@@ -136,6 +136,14 @@ class Field(abc.ABC):
     def interpret(self, region: Region) -> Region:
         """Interpret ``region`` for this family (resolving wildcards and bounds)."""
 
+    @abc.abstractmethod
+    def regions(self, bound: Relation, region: Region, dimension_index: int) -> Relation:
+        """Standard region relation of one interpreted dimension region."""
+
+    @abc.abstractmethod
+    def entry_columns(self, name: str) -> tuple[str, ...]:
+        """The table columns this family stores for the field ``name``."""
+
     # -- rule cells ------------------------------------------------------
 
     def literal(self, value: t.Any) -> BaseExpressionAPI:
@@ -174,7 +182,7 @@ class Field(abc.ABC):
                 scope, uuid, tag, region.values.list.first().alias(VALUE), ma.lit(True).alias(WILDCARD)
             )
             named = (
-                bound.filter(~wildcard)
+                bound.filter(~wildcard)  # type: ignore[operator]  # Mountainash #455
                 .select(scope, uuid, tag, region.values.alias(VALUE))
                 .explode(VALUE)
                 .filter(ma.col(VALUE).is_not_null())
@@ -194,8 +202,8 @@ class Field(abc.ABC):
 
     def value_coverage(self, regions: Relation, pieces: Relation, dimensions: int) -> Relation:
         """``(scope, source_uuid, value, wildcard)`` covered by every conjoined dimension."""
-        named = regions.filter(~ma.col(WILDCARD)).select(SCOPE, SOURCE_UUID, DIMENSION_TAG, VALUE)
-        by_value = named.join(pieces.filter(~ma.col(WILDCARD)), on=[SCOPE, VALUE], how="inner")
+        named = regions.filter(~ma.col(WILDCARD)).select(SCOPE, SOURCE_UUID, DIMENSION_TAG, VALUE)  # type: ignore[operator]  # Mountainash #455
+        by_value = named.join(pieces.filter(~ma.col(WILDCARD)), on=[SCOPE, VALUE], how="inner")  # type: ignore[operator]  # Mountainash #455
         wildcard_rows = regions.filter(ma.col(WILDCARD)).select(SCOPE, SOURCE_UUID, DIMENSION_TAG)
         by_wildcard = wildcard_rows.join(pieces, on=SCOPE, how="inner")
         columns = [SCOPE, SOURCE_UUID, DIMENSION_TAG, VALUE, WILDCARD]
@@ -331,7 +339,7 @@ class OrderedField(Field):
                 self.literal(self.maximum).alias(REGION_HIGH),
             )
             named = (
-                bound.filter(~wildcard)
+                bound.filter(~wildcard)  # type: ignore[operator]  # Mountainash #455
                 .select(scope, uuid, tag, region.values.alias(REGION_LOW))
                 .explode(REGION_LOW)
                 .filter(ma.col(REGION_LOW).is_not_null())

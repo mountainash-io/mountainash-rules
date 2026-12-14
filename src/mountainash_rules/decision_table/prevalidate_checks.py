@@ -149,16 +149,24 @@ def _scope_expression(metadata: DimensionsMetadata) -> BaseExpressionAPI:
     return ma.lit("default") if metadata.scope_column is None else ma.col(metadata.scope_column)
 
 
+def _identity_column(metadata: DimensionsMetadata) -> str:
+    """The declared rule identity column; identity-dependent checks are built only once the gate passed."""
+    column = metadata.uuid_column
+    assert column is not None, "identity-dependent checks require a declared uuid_column"
+    return column
+
+
 def _declared_scopes(metadata: DimensionsMetadata) -> list[str]:
     return sorted({output.scope or "default" for output in metadata.outputs} or {"default"})
 
 
 def _cross_cutting(builder: _Builder, metadata: DimensionsMetadata, schema: t.Mapping[str, t.Any]) -> None:
-    if metadata.uuid_column in schema:
-        builder.row("missing_uuid", "Rule UUID is absent or null", ma.col(metadata.uuid_column).is_null())
-    scoped = metadata.scope_column is not None and metadata.scope_column in schema
-    if scoped:
-        scope = ma.col(metadata.scope_column)
+    uuid_column = metadata.uuid_column
+    if uuid_column is not None and uuid_column in schema:
+        builder.row("missing_uuid", "Rule UUID is absent or null", ma.col(uuid_column).is_null())
+    scope_column = metadata.scope_column
+    if scope_column is not None and scope_column in schema:
+        scope = ma.col(scope_column)
         builder.row("null_scope", "Rule scope is null", scope.is_null())
         builder.row("undeclared_scope", "Rule scope is undeclared", ~scope.is_in(_declared_scopes(metadata)))
     for output in metadata.outputs:
@@ -166,8 +174,8 @@ def _cross_cutting(builder: _Builder, metadata: DimensionsMetadata, schema: t.Ma
         if column not in schema:
             continue
         null = ma.col(column).is_null()
-        if scoped:
-            null = null & ma.col(metadata.scope_column).eq(output.scope or "default")
+        if scope_column is not None and scope_column in schema:
+            null = null & ma.col(scope_column).eq(output.scope or "default")
         builder.row("null_contribution", f"{column!r} is null", null, column=column, tag=output.scope or "default")
 
 
@@ -186,14 +194,14 @@ def _dimension_checks(
                 tag=dim.dimension_name,
             )
     for check in definition.checks(dim, schema):
-        column = check.evidence_column or (columns[0] if columns else None)
+        read = check.evidence_column or (columns[0] if columns else None)
         if check.severity == "warning":
             if identified:  # a warning's evidence is the rule UUID
                 builder.row(
                     check.kind,
                     check.detail,
                     check.invalid_expr,
-                    column=column,
+                    column=read,
                     severity="warning",
                     context_field=dim.context_field,
                     tag=dim.dimension_name,
@@ -203,7 +211,7 @@ def _dimension_checks(
             check.kind,
             check.detail,
             check.invalid_expr,
-            column=column,
+            column=read,
             evidence_column=check.evidence_column,
             tag=dim.dimension_name,
         )
@@ -227,7 +235,7 @@ class _MalformedRules:
     def _read(self, relation: t.Any, invalid: list[BaseExpressionAPI]) -> set[t.Any]:
         any_invalid = invalid[0]
         for expr in invalid[1:]:
-            any_invalid = any_invalid | expr
+            any_invalid = any_invalid | expr  # type: ignore[operator]  # Mountainash #455
         rows = relation.filter(any_invalid).select(self._uuid_column).to_dicts()
         return {row[self._uuid_column] for row in rows} - {None}
 
@@ -257,7 +265,7 @@ class _MalformedRules:
 def _duplicate_uuid_plan(metadata: DimensionsMetadata) -> t.Callable[[t.Any], t.Any]:
     def plan(relation: t.Any) -> t.Any:
         return (
-            relation.select(_scope_expression(metadata).alias(_SCOPE), ma.col(metadata.uuid_column).alias(_UUID))
+            relation.select(_scope_expression(metadata).alias(_SCOPE), ma.col(_identity_column(metadata)).alias(_UUID))
             .group_by(_SCOPE, _UUID)
             .agg(ma.count_records().alias("__n"))
             .filter(ma.col(_UUID).is_not_null() & ma.col("__n").gt(1))
@@ -271,7 +279,7 @@ def _signature_columns(
 ) -> tuple[list[BaseExpressionAPI], list[str], list[str]]:
     """``(columns, condition keys, output keys)``: the normalized signature of one rule row."""
     scope = _scope_expression(metadata)
-    columns = [scope.alias(_SCOPE), ma.col(metadata.uuid_column).alias(_UUID)]
+    columns = [scope.alias(_SCOPE), ma.col(_identity_column(metadata)).alias(_UUID)]
     condition_keys = [_SCOPE]
     for index, dim in enumerate(metadata.dimensions):
         for endpoint, (wildcard, missing, payload) in enumerate(strategy_for(dim.match_strategy).signature(dim, schema)):
@@ -381,10 +389,10 @@ def _unsatisfiable_plan(metadata: DimensionsMetadata, dims: list[Dimension]) -> 
 
     def plan(source: t.Any) -> t.Any:
         rows = (
-            source.filter(ma.col(metadata.uuid_column).is_not_null())
+            source.filter(ma.col(_identity_column(metadata)).is_not_null())
             .select(
                 _scope_expression(metadata).alias(_SCOPE),
-                ma.col(metadata.uuid_column).alias(_UUID),
+                ma.col(_identity_column(metadata)).alias(_UUID),
                 *(ma.col(column) for column in operand_columns),
             )
             .to_dicts()
@@ -421,7 +429,7 @@ def build_catalogue(
             CheckMeta("duplicate_uuid", "Duplicate UUID in scope {scope!r}", "error", group_key=(_SCOPE, _UUID)),
         )
         if len(dims) == len(metadata.dimensions) and outputs_admitted(metadata, schema):
-            malformed = _MalformedRules(builder.malformed, metadata.uuid_column)
+            malformed = _MalformedRules(builder.malformed, _identity_column(metadata))
             plan, keys = _duplicate_rule_plan(metadata, schema, malformed)
             builder.relation(
                 "duplicate_rule",
@@ -517,6 +525,7 @@ def suppress(evidence: list[Evidence]) -> list[Finding]:
     for item in evidence:
         finding = item.finding
         if finding.kind == "unsatisfiable_rule":
+            assert item.row is not None, "unsatisfiable_rule evidence is a relation check row"
             explained = blocked | covered.get(item.row["__group"], set())
             uuids = tuple(uuid for uuid in finding.rule_uuids if uuid not in explained)
             if not uuids:

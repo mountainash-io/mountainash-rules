@@ -69,7 +69,7 @@ def selection_info_from_metadata(
     priority_field: str | None,
     observability: bool,
     *,
-    output_fields: tuple[str, ...] = (),
+    output_fields: t.Sequence[str] = (),
 ) -> SelectionInfo:
     fields: list[str] = []
     if metadata is not None:
@@ -132,6 +132,8 @@ def check_policy_config(
 def check_priority(rel: t.Any, policy: HitPolicy, info: SelectionInfo) -> None:
     """Only null priorities on survivors are invalid."""
     if policy == HitPolicy.PRIORITY:
+        if info.priority_field is None:
+            raise ValueError("hit_policy=priority requires priority_field")
         if rel.filter(ma.col(info.priority_field).is_null()).count_rows() > 0:
             raise ValueError(
                 "hit_policy=priority requires non-null surviving priorities"

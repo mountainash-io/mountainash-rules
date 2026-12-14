@@ -320,7 +320,7 @@ class StrategyDefinition:
 
     @staticmethod
     def _ternary(endpoint: Endpoint, context: ContextRef, matched: BaseExpressionAPI) -> BaseExpressionAPI:
-        return ma.when(endpoint.wildcard | ~context.present).then(0).when(matched).then(1).otherwise(-1)
+        return ma.when(endpoint.wildcard | ~context.present).then(0).when(matched).then(1).otherwise(-1)  # type: ignore[operator]  # Mountainash #455
 
     # meaning -----------------------------------------------------------------
     def region(self, dim: Dimension, cells: t.Sequence[t.Any], role: Role = "engine") -> reg.Region:
@@ -366,7 +366,7 @@ class StrategyDefinition:
                 continue
             raw = ma.col(column)
             wildcard = typed_marker_predicate(raw, dtype, _markers(dim))
-            finer = ~wildcard & raw.is_not_null() & raw.cast(float).ne(family.quantise(field, raw).cast(float))
+            finer = ~wildcard & raw.is_not_null() & raw.cast(float).ne(family.quantise(field, raw).cast(float))  # type: ignore[operator]  # Mountainash #455
             found.append(
                 Check(
                     "decimal_scale_exceeded",
@@ -386,7 +386,7 @@ class StrategyDefinition:
         for _, column in self._endpoints(dim):
             raw = ma.col(column)
             wildcard = typed_marker_predicate(raw, schema[column], _markers(dim))
-            missing = raw.is_null() & ~wildcard
+            missing = raw.is_null() & ~wildcard  # type: ignore[operator]  # Mountainash #455
             signature.append(
                 (
                     wildcard,
@@ -1020,7 +1020,7 @@ def pattern_dispatch(
     One ``when`` per registered pattern kind; the regular-expression kinds (REGEX, CONTEXT_REGEX)
     are the fall-through.
     """
-    chain = None
+    branches: list[tuple[BaseExpressionAPI, BaseExpressionAPI]] = []
     fallthrough = None
     for definition in _REGISTRY.values():
         if definition.pattern_kind is None:
@@ -1028,8 +1028,10 @@ def pattern_dispatch(
         if definition.pattern_kind == "regex":
             fallthrough = definition
             continue
-        condition = strategy_column.eq(definition.name.value)
-        test = definition.pattern_test(value, pattern)
-        chain = ma.when(condition).then(test) if chain is None else chain.when(condition).then(test)
-    assert chain is not None and fallthrough is not None
+        branches.append((strategy_column.eq(definition.name.value), definition.pattern_test(value, pattern)))
+    assert branches and fallthrough is not None
+    (first_condition, first_test), *rest = branches
+    chain = ma.when(first_condition).then(first_test)
+    for condition, test in rest:
+        chain = chain.when(condition).then(test)
     return chain.otherwise(fallthrough.pattern_test(value, pattern))

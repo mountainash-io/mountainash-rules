@@ -83,8 +83,8 @@ def rule_ordinals(sources: Relation) -> Relation:
         .select(
             SCOPE,
             SOURCE_UUID,
-            (ma.col("__ordinal") // BITS_PER_WORD).cast("int64").alias(WORD_INDEX),
-            (ma.col("__ordinal") % BITS_PER_WORD).cast("int64").alias(WORD_BIT),
+            (ma.col("__ordinal") // BITS_PER_WORD).cast("int64").alias(WORD_INDEX),  # type: ignore[attr-defined,operator]  # Mountainash #455
+            (ma.col("__ordinal") % BITS_PER_WORD).cast("int64").alias(WORD_BIT),  # type: ignore[attr-defined,operator]  # Mountainash #455
         )
     )
 

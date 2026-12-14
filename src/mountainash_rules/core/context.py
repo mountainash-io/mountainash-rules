@@ -63,7 +63,7 @@ def context_binding_expressions(
     """Build reusable native payload/presence/provenance and invalid admission."""
 
     markers = [dim.field.wildcard] if dim.field.wildcard_declared else []
-    marker = supplied & typed_marker_predicate(raw, source_dtype, markers)
+    marker = supplied & typed_marker_predicate(raw, source_dtype, markers)  # type: ignore[operator]  # Mountainash #455
     absent = (
         raw.is_null()
         if source_dtype in (MountainashDtype.DATE, MountainashDtype.TIMESTAMP)
@@ -76,7 +76,7 @@ def context_binding_expressions(
         source_name=dim.resolved_context_field,
     )
     origin = (
-        ma.when(~supplied)
+        ma.when(~supplied)  # type: ignore[operator]  # Mountainash #455
         .then(ma.lit("omitted"))
         .when(marker)
         .then(ma.lit("dont_care"))
@@ -91,7 +91,7 @@ def context_binding_expressions(
     name = dim.dimension_name
     return [
         payload.alias(f"__ctx_value_{name}"),
-        (present & ~invalid).alias(f"__ctx_present_{name}"),
+        (present & ~invalid).alias(f"__ctx_present_{name}"),  # type: ignore[operator]  # Mountainash #455
         supplied.alias(f"__ctx_supplied_{name}"),
         (supplied & raw.is_null()).fill_null(False).alias(f"__ctx_null_{name}"),
         origin.alias(f"__ctx_origin_{name}"),

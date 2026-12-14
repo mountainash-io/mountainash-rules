@@ -187,7 +187,7 @@ Dependency direction is one-way: `core` never imports from `engines/` or `decisi
 - **Remote persistence tests** run only when `MOUNTAINASH_RULES_SCRATCH_PROFILE` (a transport storage profile name) and `MOUNTAINASH_RULES_SCRATCH_PATH` (a writable directory on it, e.g. `s3://bucket/tmp`) are both set.
 - **Benchmarks:** `hatch run test:test-perf`
 - **Lint:** `hatch run ruff:check` / `hatch run ruff:fix`
-- **Type check:** `hatch run mypy:check`
+- **Type check:** `hatch run mypy:check` (must report zero errors; the only suppressions are targeted `# type: ignore[operator]  # Mountainash #455` markers, removed when that upstream item closes)
 - **Build:** `hatch build`
 
 ## Dependencies
@@ -198,7 +198,7 @@ Core (PyPI, `>=0.1.0,<0.2`): `mountainash[ibis]` (expressions/relations — the 
 
 - `main`: production (only `release/*` and `hotfix/*` merge in); `develop`: development; `feature/* | bugfix/* | hotfix/* | chore/*` branch from develop.
 - Versions: PEP 440 `MAJOR.MINOR.PATCH` in `src/mountainash_rules/__version__.py`, set by the owner in the `release/*` PR. Publishing is a `v<__version__>` tag on `main`, pushed by `mountainash-central/05.devops/releases/shared/release.sh mountainash-rules`; see `RELEASE.md`.
-- CI: pytest + coverage, ruff, radon on PRs; `build-and-release-package.yml` rehearses on PRs and manual runs (no upload) and publishes only on a `v*` tag through the protected `pypi` environment. Sibling sources for Hatch come from `requirements-hatch.txt` (`../` locally, `temp/` in CI).
+- CI: pytest + coverage, ruff, radon and mypy (`python-run-mypy.yml`, Python 3.12 and 3.13, `--warn-unused-ignores`) on PRs; `build-and-release-package.yml` rehearses on PRs and manual runs (no upload) and publishes only on a `v*` tag through the protected `pypi` environment. Sibling sources for Hatch come from `requirements-hatch.txt` (`../` locally, `temp/` in CI).
 
 ## Code Style
 
