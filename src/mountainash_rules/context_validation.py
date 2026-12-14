@@ -54,7 +54,7 @@ from functools import reduce
 
 import mountainash.expressions as ma
 from mountainash import DecimalDtype, MountainashDtype
-from mountainash.core.dtypes import ListDtype, TimestampDtype
+from mountainash.core.dtypes import ListDtype, SchemaTypeStatus, TimestampDtype
 from mountainash.relations import Relation
 from pydantic import AwareDatetime, BaseModel, NaiveDatetime, TypeAdapter
 
@@ -101,12 +101,22 @@ class _Shape:
     adapter: TypeAdapter | None = None  # validates one element/value of a pydantic annotation
 
 
-def _timezone_kind(aware: bool, name: t.Any) -> str:
+def _timezone_kind(aware: bool | SchemaTypeStatus, name: str | SchemaTypeStatus | None) -> str | None:
+    """The timezone claim of a timestamp schema; None when the schema does not say."""
+    if isinstance(aware, SchemaTypeStatus):
+        return None
     if not aware:
         return "naive"
-    if name is None:
-        return "aware"  # the backend reports no offset
-    return "utc" if str(name).upper() in _UTC_NAMES else "other"
+    if name is None or isinstance(name, SchemaTypeStatus):
+        return "aware"  # no offset is reported
+    return "utc" if name.upper() in _UTC_NAMES else "other"
+
+
+def _timestamp_unit(precision: int | SchemaTypeStatus) -> str | None:
+    """The unit claim of a timestamp schema; None when the schema does not say."""
+    if isinstance(precision, SchemaTypeStatus):
+        return None
+    return _TIMESTAMP_UNITS.get(precision, f"precision {precision}")
 
 
 def _shape_from_dtype(dtype: t.Any) -> _Shape:
@@ -120,7 +130,7 @@ def _shape_from_dtype(dtype: t.Any) -> _Shape:
             "datetime",
             repr(dtype),
             is_list,
-            unit=_TIMESTAMP_UNITS.get(dtype.precision, f"precision {dtype.precision}"),
+            unit=_timestamp_unit(dtype.precision),
             timezone=_timezone_kind(dtype.timezone_aware, dtype.timezone),
         )
     if dtype in _INT_RANGES:
