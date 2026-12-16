@@ -2,22 +2,31 @@
 allow-direct-references = true
 
 [version]
-path = "src/mountainash_utils_rules/__version__.py"
+path = "src/mountainash_rules/__version__.py"
 
 [build.targets.wheel]
-packages = ["src/mountainash_utils_rules"]
+packages = ["src/mountainash_rules"]
+
+[build.targets.sdist]
+include = ["/src", "/tests", "/docs", "/pyproject.toml", "/hatch.toml", "/requirements-hatch.txt", "/pytest.ini", "/README.md", "/CONTRIBUTING.md", "/RELEASE.md", "/LICENSE", "/NOTICE"]
 
 #================
 # Env: build_github
 #================
 [envs.build_github]
+python = "3.12"
 installer = "uv"
+# Hatch installs the project before syncing environment dependencies.
 dependencies = [
-    "cyclonedx-bom==4.5.0",
+    # 4.x caps packaging<25; mountainash 0.1.0 requires packaging>=26.3.
+    "cyclonedx-bom==9.0.2",
 
     "mountainash_data @             {root:uri}/temp/mountainash-data",
     "mountainash @                  {root:uri}/temp/mountainash",
     "mountainash_settings @         {root:uri}/temp/mountainash-settings",
+    "mountainash_files @            {root:uri}/temp/mountainash-files",
+    "mountainash_transport @        {root:uri}/temp/mountainash-transport",
+    "mountainash_auth_client @      {root:uri}/temp/mountainash-auth-client",
     # "mountainash_utils_dataclasses @  {root:uri}/temp/mountainash-utils-dataclasses",
     # "mountainash_utils_ssh @        {root:uri}/temp/mountainash-utils-ssh",
 
@@ -32,19 +41,17 @@ export-requirements = "hatch dep show requirements > ./requirements.txt"
 # Env: default
 #================
 [envs.default]
+python = "3.12"
 installer = "uv"
 path = ".venv"
+# Hatch installs the project before syncing environment dependencies.
 dependencies = [
-    # "ipykernel",
-    # "pip",
-
-    # "mountainash_constants @      {root:uri}/../mountainash-constants",
-    # "mountainash_data @           {root:uri}/../mountainash-data",
-    # "mountainash_settings @       {root:uri}/../mountainash-settings",
-
-    # "mountainash_utils_dataclasses @  {root:uri}/../mountainash-utils-dataclasses",
-    # "mountainash_utils_os @           {root:uri}/../mountainash-utils-os",
-    # "mountainash_utils_ssh @          {root:uri}/../mountainash-utils-ssh",
+    "mountainash_data @         {root:uri}/../mountainash-data",
+    "mountainash @              {root:uri}/../mountainash",
+    "mountainash_settings @     {root:uri}/../mountainash-settings",
+    "mountainash_files @        {root:uri}/../mountainash-files",
+    "mountainash_transport @    {root:uri}/../mountainash-transport",
+    "mountainash_auth_client @  {root:uri}/../mountainash-auth-client",
 ]
 
 #================
@@ -73,11 +80,14 @@ dependencies = [
     "mountainash_data @             {root:uri}/temp/mountainash-data",
     "mountainash @                  {root:uri}/temp/mountainash",
     "mountainash_settings @         {root:uri}/temp/mountainash-settings",
+    "mountainash_files @            {root:uri}/temp/mountainash-files",
+    "mountainash_transport @        {root:uri}/temp/mountainash-transport",
+    "mountainash_auth_client @      {root:uri}/temp/mountainash-auth-client",
 
 ]
 [envs.test_github.scripts]
-test = "pytest"
-test-cov = "pytest --cov --junitxml=junit.xml -o junit_family=legacy  --cov-report=xml"
+test = "pytest -m 'not benchmark'"
+test-cov = "pytest -m 'not benchmark' --cov --junitxml=junit.xml -o junit_family=legacy  --cov-report=xml"
 
 
 #================
@@ -105,6 +115,9 @@ dependencies = [
     "mountainash_data @         {root:uri}/../mountainash-data",
     "mountainash @              {root:uri}/../mountainash",
     "mountainash_settings @     {root:uri}/../mountainash-settings",
+    "mountainash_files @        {root:uri}/../mountainash-files",
+    "mountainash_transport @    {root:uri}/../mountainash-transport",
+    "mountainash_auth_client @  {root:uri}/../mountainash-auth-client",
 
 ]
 [envs.test.scripts]
@@ -245,7 +258,9 @@ test-ci = [
 #================
 [envs.ruff]
 installer = "uv"
-dependencies = ["ruff==0.3.7"]
+detached = true
+# E721 permits exact-type identity checks from Ruff 0.5.0.
+dependencies = ["ruff==0.5.0"]
 [envs.ruff.scripts]
 check = "ruff check ./src"
 fix = "ruff check ./src --fix"
@@ -256,6 +271,7 @@ fix = "ruff check ./src --fix"
 # Radon Complexity Checks
 [envs.radon]
 installer = "uv"
+detached = true
 dependencies = ["radon==6.0.1"]
 [envs.radon.scripts]
 radon-cc = "radon cc ./src -nd"
@@ -273,4 +289,20 @@ radon-cc-detail = "radon cc ./src"
 installer = "uv"
 dependencies = ["mypy==1.10.1"]
 [envs.mypy.scripts]
-check = "mypy --install-types --non-interactive {args:src/mountainash_utils_rules tests}"
+check = "mypy --install-types --non-interactive {args:src/mountainash_rules}"
+
+[envs.default.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/.."
+
+[envs.test.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/.."
+
+[envs.test_github.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/temp"
+
+[envs.build_github.env-vars]
+UV_CONSTRAINT = "{root}/requirements-hatch.txt"
+HATCH_SIBLINGS = "{root:uri}/temp"

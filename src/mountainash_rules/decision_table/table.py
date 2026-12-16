@@ -1,0 +1,125 @@
+"""The DecisionTable: an immutable, physicalised rules table.
+
+``entries`` are the output rules: one row per covered cell, with ``entry_id``, its
+``entry_sources_id``, the cell's columns and the folded outputs.  ``entry_sources`` stores
+which source rules each entry came from, ``pattern_conditions`` records what each derived
+pattern column means, and ``source_metadata`` describes the input rules.  How the engine
+reads ``entries`` (``entry_metadata``) is derived from ``source_metadata`` and
+``pattern_conditions`` alone, so a table rebuilt from saved parts reads the same way.
+"""
+
+from __future__ import annotations
+
+import re
+import typing as t
+from dataclasses import dataclass
+from functools import cached_property
+
+from mountainash.relations import Relation
+
+from mountainash_rules.core.constants import DataType
+from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
+from mountainash_rules.core.strategies import outcome_dimension, outcome_field, strategy_for
+
+if t.TYPE_CHECKING:
+    from mountainash_rules.decision_table.apply import MatchOperation
+
+def _natural(column: str) -> tuple:
+    """Sort key putting ``d__pattern_2`` before ``d__pattern_10``."""
+    return tuple(int(part) if part.isdigit() else part for part in re.split(r"(\d+)", column))
+
+
+def _outcome(column: str) -> tuple[ContextField, Dimension]:
+    field = ContextField(name=outcome_field(column), data_type=DataType.INT)
+    return field, outcome_dimension(column, field.name)
+
+
+def derive_entry_metadata(
+    source_metadata: DimensionsMetadata, pattern_conditions: Relation
+) -> DimensionsMetadata:
+    """The metadata the engine reads ``entries`` with.
+
+    Mirrors the column plans of construction: positive dimensions sharing a field are one
+    ordered-interval or value dimension on that field's own interpretation; each NOT_EQUAL
+    or SET_EXCLUSION dimension keeps its own negation column; authored TRUTHY, PRESENCE and
+    OUTCOME dimensions and every ``pattern_conditions`` column are int8 required outcomes
+    read as OUTCOME against a context outcome supplied under ``outcome_field(column)``.
+    Pattern dimensions of the source contribute only through ``pattern_conditions``; the
+    source fields are carried over unchanged.
+    """
+    fields = list(source_metadata.fields)
+    dimensions: list[Dimension] = []
+    positive: set[str] = set()
+    for dimension in source_metadata.dimensions:
+        definition = strategy_for(dimension.match_strategy)
+        entry = definition.entry_dimension(dimension)
+        if entry is None:
+            continue
+        if definition.plan_kind == "positive":
+            if entry.dimension_name in positive:
+                continue
+            positive.add(entry.dimension_name)
+        elif definition.stores_outcome:
+            fields.append(ContextField(name=entry.context_field, data_type=DataType.INT))
+        dimensions.append(entry)
+    columns = pattern_conditions.select("column").to_dicts()
+    for column in sorted((row["column"] for row in columns), key=_natural):
+        field, outcome = _outcome(column)
+        fields.append(field)
+        dimensions.append(outcome)
+    return DimensionsMetadata(fields=tuple(fields), dimensions=tuple(dimensions))
+
+
+@dataclass(frozen=True, eq=False)
+class DecisionTable:
+    """A built decision table; build and load construct it the same way."""
+
+    entries: Relation
+    source_metadata: DimensionsMetadata
+    entry_sources: Relation
+    pattern_conditions: Relation
+    build_id: str
+
+    @cached_property
+    def entry_metadata(self) -> DimensionsMetadata:
+        """How the engine reads ``entries``: ``derive_entry_metadata`` of the saved parts."""
+        return derive_entry_metadata(self.source_metadata, self.pattern_conditions)
+
+    def save(self, path: str, *, storage_profile: t.Any = None) -> None:
+        """Save to the directory ``path``, replacing any earlier save there.
+
+        ``path`` is a local path or any location ``mountainash-transport`` resolves;
+        ``storage_profile`` is a profile name or profile object.  The manifest is written last.
+        """
+        from mountainash_rules.decision_table.persistence import save_table
+
+        save_table(self, path, storage_profile=storage_profile)
+
+    @classmethod
+    def load(
+        cls, path: str, *, connection: t.Any = None, storage_profile: t.Any = None
+    ) -> DecisionTable:
+        """Load a saved table without checking it (see ``verify_saved_table``).
+
+        With no ``connection`` the three construction relations load into in-process Polars;
+        otherwise they load onto the Ibis-DuckDB ``connection``, which the caller keeps open
+        while the table is in use.  The five metadata tables always load host-side.
+        """
+        from mountainash_rules.decision_table.persistence import load_table
+
+        return load_table(path, connection=connection, storage_profile=storage_profile)
+
+    def match(
+        self, contexts: Relation | t.Sequence[t.Any], scopes: t.Sequence[str] | None = None
+    ) -> MatchOperation:
+        """Match ``contexts`` against the entries of ``scopes`` (all when omitted), deferred.
+
+        ``contexts`` is a list of protocol objects or a conforming Relation with a ``request_id``
+        column; neither is validated.  ``MatchOperation.fetch`` runs the match.
+        """
+        from mountainash_rules.decision_table.apply import MatchOperation
+
+        return MatchOperation(self, contexts, scopes)
+
+
+__all__: t.Sequence[str] = ("DecisionTable", "derive_entry_metadata")

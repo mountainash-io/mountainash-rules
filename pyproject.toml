@@ -1,14 +1,15 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [project]
-name = "mountainash_utils_rules"
+name = "mountainash_rules"
 dynamic = ["version"]
-description = 'Mountain Ash - Utils - Rules'
+description = "Mountain Ash - Rules — Metadata-driven rules evaluation and decision tables"
 readme = "README.md"
-requires-python = ">=3.10"
-# license = "Proprietary"
+requires-python = ">=3.12"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
 keywords = []
 authors = [
     { name = "Nathaniel Ramm", email = "nathaniel.ramm@discretedatascience.com" },
@@ -16,41 +17,44 @@ authors = [
 classifiers = [
     "Development Status :: 4 - Beta",
     "Programming Language :: Python",
-    "Programming Language :: Python :: 3.10",
-    "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: Implementation :: CPython",
     "Programming Language :: Python :: Implementation :: PyPy",
+    "Typing :: Typed",
 ]
 dependencies = [
-    "polars>=1.35.1",
-    "ibis-framework[polars,duckdb]>=11.0.0",
-    "narwhals>=1.0.0",
-    # mountainash is required at runtime but not
-    # yet published to PyPI. Test environments install it via path in hatch.toml.
+    # polars and narwhals come through mountainash, which owns their ranges; rules imports neither.
+    "mountainash[ibis]>=0.2.0",
+    "mountainash-files>=0.1.0,<0.2",
+    "mountainash-transport>=0.1.0,<0.2",
+    "ibis-framework[duckdb]>=12.0.0",
+    # ibis 12 emits deprecated `->` list lambdas that DuckDB 2.0 rejects (central backlog #363).
+    "duckdb<2.0",
+    "pydantic>=2",
 ]
 
 
 [project.urls]
-Documentation = "https://github.com/mountainash-io/mountainash-utils-rules#readme"
-Issues = "https://github.com/mountainash-io/mountainash-utils-rules/issues"
-Source = "https://github.com/mountainash-io/mountainash-utils-rules"
+Documentation = "https://github.com/mountainash-io/mountainash-rules#readme"
+Issues = "https://github.com/mountainash-io/mountainash-rules/issues"
+Source = "https://github.com/mountainash-io/mountainash-rules"
+
 
 #================
 # Tool: Coverage
 #================
 [tool.coverage.run]
-source_pkgs = ["mountainash_utils_rules"]
+source_pkgs = ["mountainash_rules"]
 branch = true
 parallel = true
-omit = ["src/mountainash_utils_rules/__version__.py"]
+omit = ["src/mountainash_rules/__version__.py"]
 
 [tool.coverage.paths]
-mountainash_utils_rules = [
-    "src/mountainash_utils_rules",
-    "*/mountainash-utils-rules/src/mountainash_utils_rules",
+mountainash_rules = [
+    "src/mountainash_rules",
+    "*/mountainash-rules/src/mountainash_rules",
 ]
-tests = ["tests", "*/mountainash-utils-rules/tests"]
+tests = ["tests", "*/mountainash-rules/tests"]
 
 [tool.coverage.report]
 exclude_lines = ["no cov", "if __name__ == .__main__:", "if TYPE_CHECKING:"]
