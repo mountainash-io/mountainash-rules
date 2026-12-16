@@ -24,7 +24,7 @@ classifiers = [
 ]
 dependencies = [
     # polars and narwhals come through mountainash, which owns their ranges; rules imports neither.
-    "mountainash[ibis]>=0.1.0,<0.2",
+    "mountainash[ibis]>=0.2.0",
     "mountainash-files>=0.1.0,<0.2",
     "mountainash-transport>=0.1.0,<0.2",
     "ibis-framework[duckdb]>=12.0.0",

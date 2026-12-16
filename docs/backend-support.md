@@ -50,8 +50,8 @@ Construction and application log the backend executions they issue at stage boun
 
 ## Mountainash revision
 
-Mountainash, `mountainash-files` and `mountainash-transport` are declared in `pyproject.toml` at
-`>=0.1.0,<0.2` (PyPI); development and test environments install the sibling checkouts by path
+`pyproject.toml` declares `mountainash[ibis]>=0.2.0`, and `mountainash-files` and
+`mountainash-transport` at `>=0.1.0,<0.2` (PyPI); development and test environments install the sibling checkouts by path
 (`hatch.toml`). Mountainash 0.1.0 contains the shared-schema and resolved-container changes
 (PRs #413 and #414), zipped multi-column explode (PR #419, backlog #377), and null/empty-list
 explode semantics (PR #420, backlog #378). Persistence builds its storage facade with
