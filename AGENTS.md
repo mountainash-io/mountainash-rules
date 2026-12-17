@@ -192,7 +192,7 @@ Dependency direction is one-way: `core` never imports from `engines/` or `decisi
 
 ## Dependencies
 
-Core (PyPI): `mountainash[ibis]>=0.2.0` (expressions/relations — the only DataFrame API package code may use; it owns the `polars` and `narwhals` ranges), `mountainash-files` and `mountainash-transport` (persistence, both `>=0.1.0,<0.2`), plus `ibis-framework[duckdb]>=12`, `duckdb<2.0`, `pydantic>=2`; Python `>=3.12`. Sibling checkouts of `mountainash`, `mountainash-files`, `mountainash-transport`, `mountainash-data`, `mountainash-settings`, and `mountainash-auth-client` are installed by path for dev and CI (see `hatch.toml` and `.github/config/mountainash_dependencies.yml`). The package is pure Python.
+Core (PyPI): `mountainash[ibis]>=0.2.0` (expressions/relations — the only DataFrame API package code may use; it owns the `polars` and `narwhals` ranges), `mountainash-files` and `mountainash-transport` (persistence, both `>=0.1.0`, with no upper caps from the next release), plus `ibis-framework[duckdb]>=12`, `duckdb<2.0`, `pydantic>=2`; Python `>=3.12`. Sibling checkouts of `mountainash`, `mountainash-files`, `mountainash-transport`, `mountainash-data`, `mountainash-settings`, and `mountainash-auth-client` are installed by path for dev and CI (see `hatch.toml` and `.github/config/mountainash_dependencies.yml`). The package is pure Python.
 
 ## Branch Strategy & Releases
 

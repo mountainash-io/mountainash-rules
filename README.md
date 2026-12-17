@@ -19,7 +19,7 @@ Polars and Ibis-DuckDB are the supported and tested backends ([backend support](
 
 ## Installation
 
-Requires **Python 3.12+**. Runtime dependencies are `mountainash[ibis]`, `mountainash-files` and `mountainash-transport` 0.1 from PyPI, plus `duckdb<2.0` and `pydantic` 2.
+Requires **Python 3.12+**. Runtime dependencies include `mountainash[ibis]>=0.2.0`, `mountainash-files>=0.1.0` and `mountainash-transport>=0.1.0` from PyPI, plus `duckdb<2.0` and `pydantic` 2. The floor-only internal dependency ranges take effect in the next release.
 
 ```bash
 pip install mountainash-rules
