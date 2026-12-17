@@ -8,7 +8,7 @@ import pytest
 from mountainash_rules.core.aggregate import Aggregate
 from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, Dimension, DimensionsMetadata
-from mountainash_rules.core.strategies import outcome_field
+
 from tests.decision_table.apply_support import (
     all_contexts,
     build,
@@ -20,7 +20,7 @@ from tests.decision_table.apply_support import (
     matched_sources,
     relation_batches,
     request_contexts,
-    spy_on_engine,
+    sources_by_entry,
 )
 from tests.decision_table.table_fixtures import built, built_oracle
 
@@ -87,8 +87,16 @@ def test_prefix_and_contains_patterns_select_their_rules(prefix_contains):
     }
 
 
-def test_context_outcomes_are_computed_before_the_engine_call(prefix_contains, monkeypatch):
-    spy = spy_on_engine(monkeypatch)
+def best_specificity(table, contexts) -> dict:
+    """``{request_id: {sources: specificity}}`` of every matching entry."""
+    sources = sources_by_entry(table)
+    found: dict = {}
+    for row in fetch(table, contexts):
+        found.setdefault(row["request_id"], {})[sources[(row["scope"], row["entry_sources_id"])]] = row["specificity"]
+    return found
+
+
+def test_pattern_outcomes_score_match_mismatch_and_unknown(prefix_contains):
     contexts = [
         Code(request_id="EU-X", code="EU-X"),
         Code(request_id="EU-Y", code="EU-Y"),
@@ -97,25 +105,20 @@ def test_context_outcomes_are_computed_before_the_engine_call(prefix_contains, m
         Code(request_id="unset"),
         Code(request_id="wildcard", code="*"),
     ]
+    A, B, AB = frozenset({"A"}), frozenset({"B"}), frozenset({"A", "B"})
 
-    prefix_contains.match(contexts).fetch()
+    found = best_specificity(prefix_contains, contexts)
 
-    (batch,) = spy.batches
-    prepared = {row["request_id"]: row for row in batch["contexts"].to_dicts()}
-    prefix, contains = outcome_field("p1__pattern_0"), outcome_field("p2__pattern_0")
-    assert {k: (r[prefix], r[contains]) for k, r in prepared.items()} == {
-        "EU-X": (1, 1),
-        "EU-Y": (1, -1),
-        "US-X": (-1, 1),
-        "null": (0, 0),
-        "unset": (0, 0),
-        "wildcard": (0, 0),  # the field's declared wildcard is a don't-care, not a value
-    }
-    assert set(batch["dimensions"]) == {"p1__pattern_0", "p2__pattern_0"}
+    # a holding pattern scores 1, a failing one excludes the entry, an unknown one scores 0
+    assert found["EU-X"] == {AB: 2, A: 1, B: 1}
+    assert found["EU-Y"] == {A: 1}
+    assert found["US-X"] == {B: 1}
+    # null, unset and the declared wildcard (a don't-care, not a value) are unknown on both patterns
+    for request in ("null", "unset", "wildcard"):
+        assert found[request] == {AB: 0, A: 0, B: 0}, request
 
 
-def test_a_context_without_the_field_is_unknown_on_every_pattern(backend_name, prefix_contains, monkeypatch):
-    spy = spy_on_engine(monkeypatch)
+def test_a_context_without_the_field_is_unknown_on_every_pattern(backend_name, prefix_contains):
     contexts = context_relation(backend_name, {"request_id": [1]})  # no `code` column
 
     found = matched_sources(prefix_contains, contexts)
@@ -125,11 +128,10 @@ def test_a_context_without_the_field_is_unknown_on_every_pattern(backend_name, p
         ("default", frozenset({"A"})),
         ("default", frozenset({"B"})),
     }
-    row = spy.batches[0]["contexts"].to_dicts()[0]
-    assert (row[outcome_field("p1__pattern_0")], row[outcome_field("p2__pattern_0")]) == (0, 0)
+    assert set(best_specificity(prefix_contains, contexts)[1].values()) == {0}
 
 
-def test_patterns_never_evaluate_wildcard_or_missing_values(backend_name, monkeypatch):
+def test_patterns_never_evaluate_wildcard_or_missing_values(backend_name):
     """A regex that would hold on the wildcard marker or an empty value is not run on null or the marker."""
     metadata = DimensionsMetadata(
         uuid_column="rule_id",
@@ -138,18 +140,16 @@ def test_patterns_never_evaluate_wildcard_or_missing_values(backend_name, monkey
     )
     data = {"rule_id": ["star", "empty"], "rx": [r"\*", "^$"]}
     table = build(backend_name, data, metadata)
-    column_of = {row["pattern"]: row["column"] for row in table.pattern_conditions.to_dicts()}
-    star, empty = outcome_field(column_of[r"\*"]), outcome_field(column_of["^$"])
-    spy = spy_on_engine(monkeypatch)
     frame = pl.DataFrame({"request_id": ["marker", "empty", "null"], "code": ["*", "", None]})
 
-    table.match(context_relation(backend_name, frame)).fetch()
+    found = best_specificity(table, context_relation(backend_name, frame))
 
-    prepared = {row["request_id"]: row for row in spy.batches[0]["contexts"].to_dicts()}
+    def by_rule(request):
+        return {rule: specificity for sources, specificity in found[request].items() for rule in sources}
+
     # the marker "*" matches the text \* but is a don't-care; null matches nothing and is unknown
-    assert (prepared["marker"][star], prepared["marker"][empty]) == (0, 0)
-    assert (prepared["null"][star], prepared["null"][empty]) == (0, 0)
-    assert (prepared["empty"][star], prepared["empty"][empty]) == (-1, 1)
+    assert by_rule("marker") == by_rule("null") == {"star": 0, "empty": 0}
+    assert by_rule("empty") == {"empty": 1}
 
 
 # ---------------------------------------------------------------------------
@@ -192,9 +192,8 @@ def test_context_regex_filters_values_that_fail_it_and_ignores_missing_ones(back
     assert found["upper"] and found["null"] and found["unset"]
 
 
-def test_truthy_outcomes_are_computed_once_and_not_repeated_by_the_engine(backend_name, monkeypatch):
+def test_truthy_outcomes_select_by_the_mapped_value(backend_name):
     _, table, _, _ = built(backend_name, "truthy")
-    spy = spy_on_engine(monkeypatch)
     model = context_model(code=str)
 
     found = matched_sources(
@@ -215,9 +214,6 @@ def test_truthy_outcomes_are_computed_once_and_not_repeated_by_the_engine(backen
     # maybe, an unmapped value and null are all outcome 0: unknown on every rule
     everything = frozenset({"Y", "N", "M", "ANY"})
     assert sources["maybe"] == sources["other"] == sources["null"] == everything
-    (batch,) = spy.batches
-    assert all(d.match_strategy is M.OUTCOME for d in spy.constructed[0]["metadata"].dimensions)
-    assert outcome_field("agree") in batch["contexts"].columns
 
 
 # ---------------------------------------------------------------------------
@@ -303,26 +299,6 @@ def scoped_patterns_rules():
 @pytest.fixture
 def scoped_patterns(backend_name):
     return build_once(backend_name, scoped_patterns_rules)
-
-
-@pytest.mark.parametrize(
-    ("scopes", "evaluated"),
-    [(None, True), (["s1"], True), (["s2"], False), (["s2", "s1"], True)],
-)
-def test_pattern_columns_are_restricted_to_the_selected_scopes_entries(
-    scoped_patterns, monkeypatch, scopes, evaluated
-):
-    spy = spy_on_engine(monkeypatch)
-    column = "pre__pattern_0"
-
-    result = scoped_patterns.match([Code(request_id=1, code="EU-1")], scopes).fetch()
-
-    (batch,) = spy.batches
-    assert "tier" in batch["dimensions"]  # the scope's other dimensions are always scored
-    assert (column in batch["dimensions"]) is evaluated
-    assert (outcome_field(column) in batch["contexts"].columns) is evaluated
-    expected_scopes = {"s1", "s2"} if scopes is None else set(scopes)
-    assert {row["scope"] for row in result.matches.to_dicts()} == expected_scopes
 
 
 def test_scoped_results_do_not_depend_on_the_pattern_filter(scoped_patterns):

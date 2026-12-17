@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import functools
 import typing as t
-from dataclasses import dataclass
 
 import polars as pl
 from pydantic import BaseModel, create_model
 
 from mountainash_rules.decision_table.build import build_decision_table
 from mountainash_rules.decision_table.table import DecisionTable
-from mountainash_rules.engines.filter.engine import ExpressionRulesEngine
 
 from tests.decision_table.construction_support import rules_relation, validated_rules
 from tests.decision_table.oracles.finite_completion import FiniteCompletionOracle, contexts_over
@@ -69,33 +67,6 @@ def matched_sources(table: DecisionTable, contexts, scopes=None) -> dict[t.Any, 
 def sources_of(table: DecisionTable, rows: t.Iterable[dict]) -> set[frozenset]:
     sources = sources_by_entry(table)
     return {sources[(row["scope"], row["entry_sources_id"])] for row in rows}
-
-
-@dataclass
-class EngineSpy:
-    """Records the engine's construction and ``evaluate_batch`` calls."""
-
-    constructed: list[dict]
-    batches: list[dict]
-
-
-def spy_on_engine(monkeypatch) -> EngineSpy:
-    """Wrap ``ExpressionRulesEngine`` so every construction and ``evaluate_batch`` call is recorded."""
-    spy = EngineSpy([], [])
-    original_init = ExpressionRulesEngine.__init__
-    original_batch = ExpressionRulesEngine.evaluate_batch
-
-    def init(self, rules, dimension_metadata=None, *args, **kwargs):
-        spy.constructed.append({"rules": rules, "metadata": dimension_metadata})
-        original_init(self, rules, dimension_metadata, *args, **kwargs)
-
-    def evaluate_batch(self, contexts, **kwargs):
-        spy.batches.append({"contexts": contexts, **kwargs})
-        return original_batch(self, contexts, **kwargs)
-
-    monkeypatch.setattr(ExpressionRulesEngine, "__init__", init)
-    monkeypatch.setattr(ExpressionRulesEngine, "evaluate_batch", evaluate_batch)
-    return spy
 
 
 # -- the finite-completion oracle at the application boundary ---------------------------------
