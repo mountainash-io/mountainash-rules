@@ -193,6 +193,9 @@ def map_presence(value: t.Any) -> t.Any:
 
 
 def _markers(dim: Dimension) -> list[t.Any]:
+    """The rule-side wildcard markers of ``dim``: none when its rule operands are concrete."""
+    if dim.concrete_rule_operands:
+        return []
     return [dim.field.wildcard] if dim.field.wildcard_declared else []
 
 
@@ -416,13 +419,16 @@ class StrategyDefinition:
             return outcome_dimension(dim.dimension_name, outcome_field(dim.dimension_name))
         if self.plan_kind == "positive":
             if type_family(dim.data_type).is_ordered:
-                return Dimension(
+                entry = Dimension(
                     dimension_name=dim.context_field,
                     context_field=dim.context_field,
                     match_strategy=MatchStrategy.RANGE,
                     range_min_field=f"{dim.context_field}__lo",
                     range_max_field=f"{dim.context_field}__hi",
                 )
+                # stored bounds are cut-derived concrete values, never markers (Rules 11)
+                object.__setattr__(entry, "_concrete_rule_operands", True)
+                return entry
             return Dimension(
                 dimension_name=dim.context_field,
                 context_field=dim.context_field,
