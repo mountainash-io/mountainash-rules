@@ -6,7 +6,6 @@ import dataclasses
 import importlib
 import logging
 from contextlib import contextmanager
-from decimal import Decimal
 
 import polars as pl
 import pytest
@@ -16,12 +15,12 @@ from mountainash.relations.core.errors import MaterializationScopeClosedError
 from mountainash.relations.core.relation_api import materialization_scope as scope_module
 from mountainash.relations.core.relation_nodes import ReadRelNode
 
-from mountainash_rules.core.aggregate import Aggregate, AggregateOp
+from mountainash_rules.core.aggregate import Aggregate
 from mountainash_rules.core.constants import DataType, MatchStrategy
 from mountainash_rules.core.dimension import ContextField, DimensionsMetadata
 from mountainash_rules.decision_table import build as build_module
 from mountainash_rules.decision_table import stages
-from mountainash_rules.decision_table.build import build_decision_table, compute_build_id
+from mountainash_rules.decision_table.build import build_decision_table
 from mountainash_rules.decision_table.errors import DecisionTableError
 from mountainash_rules.decision_table.prevalidate import ValidatedRules
 from mountainash_rules.decision_table.table import DecisionTable
@@ -73,7 +72,6 @@ def snapshot_of(table: DecisionTable) -> dict:
         "entry_columns": list(table.entries.columns),
         "entry_metadata": table.entry_metadata.model_dump(),
         "source_metadata": table.source_metadata.model_dump(),
-        "build_id": table.build_id,
     }
 
 
@@ -255,7 +253,7 @@ def test_entry_id_is_sorted_by_scope_and_cell_keys(backend_name, name):
     assert len(set(keys)) == len(keys)
 
 
-def test_entry_id_and_build_id_do_not_depend_on_rule_row_order(backend_name):
+def test_entry_ids_do_not_depend_on_rule_row_order(backend_name):
     data, metadata, _, _ = FIXTURES["conjunction"]()
     reversed_data = {name: list(reversed(values)) for name, values in data.items()}
     reversed_data = {
@@ -299,7 +297,7 @@ def test_output_names_may_not_collide_with_table_columns(backend_name):
 
 
 class ExecutionSpy:
-    """Counts the terminals that run a plan on the backend: scalar reads, snapshots, fingerprints.
+    """Counts the terminals that run a plan on the backend: scalar reads and snapshots.
 
     ``Relation`` has no single execution choke point (an Ibis snapshot compiles, then copies on
     the connection), so the spy wraps each terminal construction may use.
@@ -319,7 +317,6 @@ class ExecutionSpy:
             monkeypatch.setattr(owner, name, counted)
 
         counting(Relation, "count_rows")
-        counting(Relation, "fingerprint")
         counting(scope_module.MaterializationScopeHandle, "snapshot")
 
 
@@ -484,16 +481,16 @@ def test_after_a_successful_build_only_the_terminal_relations_outlive_the_scope(
     FiniteCompletionOracle(validated, grid).check_equivalence(table)
 
 
-def test_a_failure_while_building_the_id_still_leaves_no_open_scope(backend_name, monkeypatch):
+def test_a_failure_at_the_last_construction_step_still_leaves_no_open_scope(backend_name, monkeypatch):
     validated = validated_rules(backend_name, fees_rates_rules(), fees_rates_metadata())
     spy = ScopeSpy(monkeypatch)
 
-    def boom(_validated):
-        raise RuntimeError("no fingerprint")
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("no entries")
 
-    monkeypatch.setattr(build_module, "compute_build_id", boom)
+    monkeypatch.setattr(build_module, "stage_f_entries", boom)
 
-    with pytest.raises(RuntimeError, match="no fingerprint"):
+    with pytest.raises(RuntimeError, match="no entries"):
         build_decision_table(validated)
 
     with pytest.raises(MaterializationScopeClosedError):
@@ -505,43 +502,12 @@ def test_a_failure_while_building_the_id_still_leaves_no_open_scope(backend_name
 # ---------------------------------------------------------------------------
 
 
-def test_identical_inputs_build_identical_ids(backend_name):
+def test_each_build_gets_its_own_id_and_save_load_preserves_it(backend_name, tmp_path):
     first = build_decision_table(validated_rules(backend_name, fees_rates_rules(), fees_rates_metadata()))
     second = build_decision_table(validated_rules(backend_name, fees_rates_rules(), fees_rates_metadata()))
 
-    assert first.build_id == second.build_id
-    assert len(first.build_id) == 64 and int(first.build_id, 16) >= 0
+    assert first.build_id != second.build_id
+    assert first.build_id and isinstance(first.build_id, str)
 
-
-def test_the_id_follows_declared_rule_columns_and_metadata_only(backend_name):
-    base = validated_rules(backend_name, fees_rates_rules(), fees_rates_metadata())
-    expected = compute_build_id(base)
-
-    extra = {**fees_rates_rules(), "note": ["x", "y", "z"]}  # undeclared column
-    assert compute_build_id(validated_rules(backend_name, extra, fees_rates_metadata())) == expected
-
-    changed_cell = fees_rates_rules()
-    changed_cell["fee"] = pl.Series([10, 2, None], dtype=pl.Int64)
-    assert compute_build_id(validated_rules(backend_name, changed_cell, fees_rates_metadata())) != expected
-
-    changed_rule = fees_rates_rules()
-    changed_rule["rule_id"] = ["F1", "F2", "R2"]
-    assert compute_build_id(validated_rules(backend_name, changed_rule, fees_rates_metadata())) != expected
-
-    metadata = fees_rates_metadata()
-    other = metadata.model_copy(
-        update={"outputs": (metadata.outputs[0].model_copy(update={"operation": AggregateOp.MAX}), metadata.outputs[1])}
-    )
-    assert compute_build_id(validated_rules(backend_name, fees_rates_rules(), other)) != expected
-
-    reordered = {name: list(reversed(values)) for name, values in fees_rates_rules().items()}
-    reordered["fee"] = pl.Series([None, 1, 10], dtype=pl.Int64)
-    reordered["rate"] = pl.Series([Decimal("-0.10"), None, None], dtype=pl.Decimal(16, 2))
-    assert compute_build_id(validated_rules(backend_name, reordered, fees_rates_metadata())) == expected
-
-
-def test_the_id_is_computed_without_extracting_rule_rows(backend_name, monkeypatch):
-    validated = set_dimension_validated(backend_name)
-    guard_host_extraction(monkeypatch, allow_count=False)
-
-    assert compute_build_id(validated)
+    first.save(str(tmp_path / "saved"))
+    assert DecisionTable.load(str(tmp_path / "saved")).build_id == first.build_id

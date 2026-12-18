@@ -46,7 +46,7 @@ Read [Layer 2: construction](chapters/07-decision-table-construction/index.md#la
 
 ## build_id
 
-A SHA-256 over a table's rules and metadata. Equal inputs give equal ids; it is stored in the manifest of a saved table.
+An opaque random identifier of one built table, assigned at build. It is not a hash of the rules or metadata: equal inputs built twice give different ids. It is stored in the manifest of a saved table and preserved by load.
 
 Read [The other parts of a table](chapters/07-decision-table-construction/index.md#the-other-parts-of-a-table).
 

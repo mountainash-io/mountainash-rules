@@ -196,7 +196,7 @@ Entry 1 has `entry_sources_id` 2, whose sources are `T1` and `T2`. Join `entry_s
 | `entry_sources` | `(scope, entry_sources_id, source_uuid)`. |
 | `pattern_conditions` | For regex, prefix, suffix, contains and context-regex dimensions: one row per derived int8 column, with `column`, `context_field`, `strategy` and `pattern`. Empty when the rules use no patterns. |
 | `source_metadata` | The metadata of the authored rules. |
-| `build_id` | A SHA-256 of the rules' content and the metadata. Equal inputs give equal ids. |
+| `build_id` | An opaque random identifier of this built table, assigned at build (`uuid.uuid4().hex`). It is not a content hash: building the same inputs twice gives different ids. Save and load preserve it. |
 
 `table.entry_metadata` is derived from `source_metadata` and `pattern_conditions` alone, so a table rebuilt from its saved parts is read the same way ([Chapter 10](../10-decision-table-internals/index.md)).
 

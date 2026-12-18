@@ -444,7 +444,7 @@ Construction receives no context. It cuts each scope's rules into **entries**: o
 | `table.entry_sources` | `(scope, entry_sources_id, source_uuid)`: which source rules built each entry |
 | `table.pattern_conditions` | what each derived pattern column means |
 | `table.source_metadata` | the metadata of the authored rules |
-| `table.build_id` | a hash of the rules and metadata |
+| `table.build_id` | an opaque random id of this built table; saved and loaded with it |
 
 `entries` and `entry_sources` are Mountainash relations on the backend that built them. Join `entry_sources` when you need the source-rule identities of a match.
 

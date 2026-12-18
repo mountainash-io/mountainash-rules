@@ -204,14 +204,14 @@ import ibis
 connection = ibis.duckdb.connect()
 duck_rules = relation(connection.create_table("rules", rules))
 duck_table = build_decision_table(prevalidate(duck_rules, metadata))
-print(duck_table.build_id == table.build_id, duck_table.match(applications).fetch().matches.count_rows())
+print(duck_table.match(applications).fetch().matches.count_rows())
 ```
 
 ```text
-True 12
+12
 ```
 
-The same rules and metadata give the same `build_id` on both backends, and the same matches.
+The same rules and metadata give the same matches on both backends. Each build gets its own `build_id` (an opaque random identifier of that built table, not a hash of its inputs), so ids differ between builds; a saved table keeps its id through save and load.
 
 ## Persistence
 

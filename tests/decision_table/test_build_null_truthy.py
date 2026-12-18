@@ -48,7 +48,7 @@ def test_a_field_mapping_null_and_non_null_truthy_values_builds_and_matches(back
     assert fetch(loaded, contexts) == fetch(table, contexts)
 
 
-def test_the_build_id_is_independent_of_truthy_declaration_order(backend_name):
+def test_the_entries_are_independent_of_truthy_declaration_order(backend_name):
     data, metadata = null_truthy_rules()
     reordered = ContextField(name="answer", data_type=DataType.STR, wildcard="*", truthy={None: -1, "yes": 1})
     other = DimensionsMetadata(
@@ -62,5 +62,6 @@ def test_the_build_id_is_independent_of_truthy_declaration_order(backend_name):
     first = build_decision_table(validated_rules(backend_name, data, metadata))
     second = build_decision_table(validated_rules(backend_name, data, other))
 
-    assert first.build_id == second.build_id
+    contexts = [Answer(request_id=1, answer="yes"), Answer(request_id=2, answer=None), Answer(request_id=3)]
+    assert fetch(first, contexts) == fetch(second, contexts)
 
