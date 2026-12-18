@@ -76,6 +76,7 @@ class Dimension(BaseModel):
     range_max_field: str | None = None
     regex_pattern: str | None = None
     _field: ContextField | None = PrivateAttr(default=None)
+    _concrete_rule_operands: bool = PrivateAttr(default=False)
 
     @property
     def field(self) -> ContextField:
@@ -83,10 +84,20 @@ class Dimension(BaseModel):
             raise ValueError(f"Dimension {self.dimension_name!r} is not resolved against metadata")
         return self._field
 
+    @property
+    def concrete_rule_operands(self) -> bool:
+        """Rule operands are concrete values: a value equal to the field's marker is not a wildcard.
+
+        Set only on DecisionTable ordered entry dimensions, whose stored ``__lo``/``__hi`` are
+        cut-derived closed bounds; the context side keeps the field's marker semantics.
+        """
+        return self._concrete_rule_operands
+
     def model_copy(self, *, update=None, deep=False):
         copied = super().model_copy(update=update, deep=deep)
         if self._field is not None:
             object.__setattr__(copied, "_field", self._field)
+        object.__setattr__(copied, "_concrete_rule_operands", self._concrete_rule_operands)
         return copied
 
     @property

@@ -191,6 +191,68 @@ def test_closed_interval_boundaries(backend_name, kind):
 
 
 # ---------------------------------------------------------------------------
+# A stored bound equal to an in-domain wildcard marker is still a concrete bound
+# ---------------------------------------------------------------------------
+
+A, AB = frozenset({"A"}), frozenset({"A", "B"})
+
+
+def _at(*parts):
+    return dt.datetime(2024, 3, 1, *parts)
+
+
+# A spans [a_lo, hi] and B [b_lo, hi]; the marker is b_lo's predecessor, so construction cuts A's
+# lower piece as [a_lo, marker]. Probes: inside that piece, inside B, and above both.
+MARKER_COLLISIONS = {
+    "int": (ContextField(name="v", data_type=DataType.INT, wildcard=0), int, pl.Int64, (-5, 1, 5), (-3, 4, 7)),
+    "decimal": (
+        decimal_field().model_copy(update={"wildcard": D("0.00")}),
+        Decimal,
+        pl.Decimal(16, 2),
+        (D("-5.00"), D("0.01"), D("5.00")),
+        (D("-3.00"), D("4.00"), D("7.00")),
+    ),
+    "date": (
+        ContextField(name="v", data_type=DataType.DATE, wildcard=dt.date(2024, 1, 10)),
+        dt.date,
+        pl.Date,
+        (dt.date(2024, 1, 5), dt.date(2024, 1, 11), dt.date(2024, 1, 20)),
+        (dt.date(2024, 1, 7), dt.date(2024, 1, 15), dt.date(2024, 1, 25)),
+    ),
+    "datetime-s": (
+        datetime_field("s").model_copy(update={"wildcard": _at(12, 0, 0)}),
+        dt.datetime,
+        pl.Datetime("us"),
+        (_at(11, 59, 50), _at(12, 0, 1), _at(12, 0, 10)),
+        (_at(11, 59, 55), _at(12, 0, 5), _at(12, 0, 20)),
+    ),
+}
+
+
+@pytest.mark.parametrize("kind", sorted(MARKER_COLLISIONS))
+def test_a_bound_equal_to_the_wildcard_marker_does_not_widen_its_entry(backend_name, kind):
+    field, python_type, dtype, (a_lo, b_lo, hi), (in_a_only, in_both, above) = MARKER_COLLISIONS[kind]
+    data = {
+        "rule_id": ["A", "B"],
+        "lo": pl.Series([a_lo, b_lo], dtype=dtype),
+        "hi": pl.Series([hi, hi], dtype=dtype),
+    }
+    table = build(backend_name, data, single_field_metadata(field, with_range=True))
+    sources = sources_by_entry(table)
+    model = context_model(v=python_type)
+
+    found: dict = {}
+    for row in fetch(table, [model(request_id=name, v=value) for name, value in
+                             [("a", in_a_only), ("both", in_both), ("above", above)]]):
+        found.setdefault(row["request_id"], {})[sources[(row["scope"], row["entry_sources_id"])]] = row["specificity"]
+
+    assert found.get("a") == {A: 1}
+    assert found.get("both") == {AB: 1}
+    assert "above" not in found
+
+
+
+# ---------------------------------------------------------------------------
 # The finite-completion oracle at the application boundary
 # ---------------------------------------------------------------------------
 
@@ -199,6 +261,7 @@ MODELS = {
     "categorical_negation": (context_model(region=str), {"region": pl.String}),
     "ordered": (Term, {"term": pl.Int64}),
     "ordered_negation": (Term, {"term": pl.Int64}),
+    "ordered_in_domain_marker": (Term, {"term": pl.Int64}),
     "conjunction": (context_model(region=str, term=int), {"region": pl.String, "term": pl.Int64}),
 }
 

@@ -95,6 +95,26 @@ def ordered_negation():
     return data, metadata, grid, grid
 
 
+def ordered_in_domain_marker():
+    """An INT marker inside the ordered domain, equal to a cut-derived bound (Rules 11).
+
+    A spans [-5, 5] and B [1, 5]: construction cuts A's lower piece as [-5, 0], whose upper bound
+    equals the marker 0 and must still be a concrete bound.
+    """
+    term = ContextField(name="term", data_type=DataType.INT, wildcard=0)
+    metadata = DimensionsMetadata(
+        uuid_column="rule_id",
+        scope_column="scope",
+        fields=(term,),
+        dimensions=(dimension("t_range", M.RANGE, "term", range_min_field="lo", range_max_field="hi"),),
+        outputs=(score("s"),),
+    )
+    data = {"rule_id": ["A", "B"], "scope": ["s", "s"], "lo": [-5, 1], "hi": [5, 5], "score": [1, 2]}
+    grid = {"term": [-6, -5, -3, 0, 1, 4, 5, 6, 7]}
+    return data, metadata, grid, grid
+
+
+
 def conjunction():
     """Two fields, overlapping rules, a wildcard rule: conjunction and overlapping entries."""
     metadata = DimensionsMetadata(
@@ -216,6 +236,7 @@ FIXTURES = {
     "categorical_negation": categorical_negation,
     "ordered": ordered,
     "ordered_negation": ordered_negation,
+    "ordered_in_domain_marker": ordered_in_domain_marker,
     "conjunction": conjunction,
     "patterns": patterns,
     "truthy": truthy,
