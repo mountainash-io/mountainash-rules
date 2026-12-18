@@ -7,25 +7,20 @@ share a Mountainash materialization scope: relations read more than once are che
 and detached so that it outlives the scope, and a failure at any point closes the scope and
 with it every snapshot it owns.
 
-Backend execution counts (scalar reads and snapshots the build issues, plus the one
-fingerprint read of the rules) are logged at each stage boundary on this module's logger;
+Backend execution counts (scalar reads and snapshots the build issues) are logged at each stage boundary on this module's logger;
 they are observability, not part of the result.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import typing as t
+import uuid
 from dataclasses import dataclass
 
 from mountainash import CheckpointPolicy, materialization_scope
 from mountainash.relations import Relation
 
-from mountainash_rules.core.strategies import strategy_for
-from mountainash_rules.core.dimension import DimensionsMetadata
-from mountainash_rules.core.metadata_tables import metadata_to_tables
 from mountainash_rules.decision_table.prevalidate import ValidatedRules
 from mountainash_rules.decision_table.stages import (
     Materializer,
@@ -77,40 +72,6 @@ class _ScopeMaterializer(Materializer):
         return relation.count_rows()
 
 
-def declared_rule_columns(metadata: DimensionsMetadata) -> tuple[str, ...]:
-    """Every rule column the metadata declares: identity, scope, dimension cells, contributions."""
-    columns: list[str | None] = [metadata.uuid_column, metadata.scope_column]
-    for dimension in metadata.dimensions:
-        columns += strategy_for(dimension.match_strategy).operand_columns(dimension)
-    columns += [output.contribution_column for output in metadata.outputs]
-    return tuple(dict.fromkeys(column for column in columns if column is not None))
-
-
-def compute_build_id(validated: ValidatedRules) -> str:
-    """Deterministic identity of the build inputs: the declared rule columns and the metadata.
-
-    The rule columns are fingerprinted by the backend (``Relation.fingerprint``: per-column,
-    row-order independent, no rows reach Python objects); the canonical metadata tables are
-    small host-side values.  Identical inputs give the identical id.
-    """
-    metadata = validated.source_metadata
-    declared = declared_rule_columns(metadata)
-    keys = (metadata.uuid_column,)
-    values = tuple(column for column in declared if column not in keys) or keys
-    fingerprint = validated.rules.fingerprint(keys=keys, columns=values).to_dicts()
-    tables = metadata_to_tables(metadata, relation_factory=list)
-    tables["truthy"] = sorted(
-        tables["truthy"], key=lambda row: (row["context_field"], row["value"] is None, row["value"] or "")
-    )
-    canonical = json.dumps(
-        {"rules": fingerprint, "metadata": tables},
-        sort_keys=True,
-        separators=(",", ":"),
-        default=str,
-    )
-    return hashlib.sha256(canonical.encode()).hexdigest()
-
-
 def build_decision_table(
     validated: ValidatedRules,
     *,
@@ -143,10 +104,9 @@ def build_decision_table(
         for relation in (emitted.entries, emitted.entry_sources, emitted.pattern_conditions):
             terminals.append(owner.detach(owner.snapshot(relation)))
             executions.total += 1
-        build_id = compute_build_id(validated)
-        executions.total += 1
         executions.boundary("f")
     entries, entry_sources, pattern_conditions = terminals
+    build_id = uuid.uuid4().hex  # opaque id of this built table; not derived from the inputs
     return DecisionTable(
         entries=entries,
         source_metadata=validated.source_metadata,
